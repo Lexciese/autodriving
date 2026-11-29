@@ -118,8 +118,8 @@ def test(data_loader, model, config: GlobalConfig):
             elapsed_time = time.time() - start_time #hitung elapsedtime
             meta_pred['fps'] = float(1/elapsed_time)
             frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
-            with open(save_dir_meta / f"{frame_name}.yml", 'w') as dict_file:
-                yaml.dump(meta_pred, dict_file)
+            # with open(save_dir_meta / f"{frame_name}.yml", 'w') as dict_file:
+            #     yaml.dump(meta_pred, dict_file)
 
             batch_ke += 1
             prog_bar.set_postfix(postfix)

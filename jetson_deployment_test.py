@@ -15,7 +15,15 @@ import pandas as pd
 from tqdm import tqdm
 import numpy as np
 import cv2
-import yaml
+
+PRED_META_COLUMNS = [
+    'batch', 'frame', 'scope',
+    'rp1_x_local', 'rp1_y_local', 'rp2_x_local', 'rp2_y_local',
+    'rp1_lat', 'rp1_lon', 'rp2_lat', 'rp2_lon',
+    'robot_bearing', 'robot_lat', 'robot_lon',
+    'model_fps', 'fps', 'model_energy_j', 'model_fps_per_w',
+    'pipeline_fps', 'pipeline_energy_j', 'pipeline_fps_per_w',
+]
 
 torch: Any = None
 F: Any = None
@@ -202,14 +210,14 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
     save_dir.mkdir(parents=True, exist_ok=True)
     save_dir_log = save_dir
     save_path = save_dir_log / f'test_log_{config.select_route}_{scope}.csv'
-    save_dir_meta = save_dir / 'pred_meta' / scope
+    pred_meta_path = save_dir / f'pred_meta_{"_".join(config.select_route)}_{scope}.csv'
+    meta_rows = []
 
     model.eval()
     baseline_power_w = measure_baseline_power(jetson)
     if np.isfinite(baseline_power_w):
         print(f"[jtop] baseline power: {baseline_power_w:.2f} W")
 
-    meta_preds = []
     prog_bar = tqdm(total=len(data_loader))
 
     try:
@@ -310,26 +318,39 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
                 log['gpu_temp_c'].append(stat['gpu_temp_c'])
                 log['cpu_temp_c'].append(stat['cpu_temp_c'])
 
-                #isikan beberapa data
-                meta_pred = {}
-                meta_pred['rp1_pos_local'] = rp1[0].cpu().detach().numpy().tolist()
-                meta_pred['rp2_pos_local'] = rp2[0].cpu().detach().numpy().tolist()
-                meta_pred['rp1_pos_global'] = np.array([data['rp1_lat'].item(), data['rp1_lon'].item()]).tolist()
-                meta_pred['rp2_pos_global'] = np.array([data['rp2_lat'].item(), data['rp2_lon'].item()]).tolist()
-                meta_pred['robot_bearing'] = float(data['bearing_robot'].item())
-                meta_pred['robot_pos_global'] = np.array([data['lat_robot'].item(), data['lon_robot'].item()]).tolist()
-                meta_pred['scope'] = scope
-                if scope == "model":
-                    meta_pred['model_fps'] = float(model_fps)
-                    meta_pred['model_energy_j'] = float(model_energy_j)
-                    meta_pred['model_fps_per_w'] = float(model_fps_per_w)
-                else:
-                    meta_pred['model_fps'] = float(model_fps)
-                    meta_pred['pipeline_fps'] = float(pipeline_fps)
-                    meta_pred['pipeline_energy_j'] = float(pipeline_energy_j)
-                    meta_pred['pipeline_fps_per_w'] = float(pipeline_fps_per_w)
+                #isikan metadata prediksi (satu baris per frame)
                 frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
-                meta_preds.append((frame_name, meta_pred))
+                meta_row = {
+                    'batch': batch_ke,
+                    'frame': frame_name,
+                    'scope': scope,
+                    'rp1_x_local': float(rp1[0][0].item()),
+                    'rp1_y_local': float(rp1[0][1].item()),
+                    'rp2_x_local': float(rp2[0][0].item()),
+                    'rp2_y_local': float(rp2[0][1].item()),
+                    'rp1_lat': float(data['rp1_lat'].item()),
+                    'rp1_lon': float(data['rp1_lon'].item()),
+                    'rp2_lat': float(data['rp2_lat'].item()),
+                    'rp2_lon': float(data['rp2_lon'].item()),
+                    'robot_bearing': float(data['bearing_robot'].item()),
+                    'robot_lat': float(data['lat_robot'].item()),
+                    'robot_lon': float(data['lon_robot'].item()),
+                    'model_fps': float(model_fps),
+                    'fps': float(pipeline_fps),
+                    'model_energy_j': float('nan'),
+                    'model_fps_per_w': float('nan'),
+                    'pipeline_fps': float('nan'),
+                    'pipeline_energy_j': float('nan'),
+                    'pipeline_fps_per_w': float('nan'),
+                }
+                if scope == "model":
+                    meta_row['model_energy_j'] = float(model_energy_j)
+                    meta_row['model_fps_per_w'] = float(model_fps_per_w)
+                else:
+                    meta_row['pipeline_fps'] = float(pipeline_fps)
+                    meta_row['pipeline_energy_j'] = float(pipeline_energy_j)
+                    meta_row['pipeline_fps_per_w'] = float(pipeline_fps_per_w)
+                meta_rows.append(meta_row)
 
                 batch_ke += 1
                 prog_bar.set_postfix(postfix) # type: ignore
@@ -439,10 +460,7 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
             print(f"failed to save csv log: {e}")
             traceback.print_exc()
         try:
-            save_dir_meta.mkdir(parents=True, exist_ok=True)
-            for frame_name, meta_pred in meta_preds:
-                with open(save_dir_meta / f"{frame_name}.yml", 'w') as dict_file:
-                    yaml.dump(meta_pred, dict_file)
+            pd.DataFrame(meta_rows, columns=PRED_META_COLUMNS).to_csv(pred_meta_path, index=False)
         except Exception as e:
             print(f"failed to save prediction metadata: {e}")
             traceback.print_exc()

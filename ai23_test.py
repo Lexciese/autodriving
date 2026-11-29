@@ -6,7 +6,6 @@ import time
 import numpy as np
 import cv2
 from torch import torch
-import yaml
 from pathlib import Path
 
 from torch.utils.data import DataLoader, Subset
@@ -20,6 +19,14 @@ from a_dataloader import KarrDataset, SplitDataset
 from config import GlobalConfig, select_logdir, set_seed
 import importlib.util
 from typing import cast
+
+PRED_META_COLUMNS = [
+    'batch', 'frame',
+    'rp1_x_local', 'rp1_y_local', 'rp2_x_local', 'rp2_y_local',
+    'rp1_lat', 'rp1_lon', 'rp2_lat', 'rp2_lon',
+    'robot_bearing', 'robot_lat', 'robot_lon',
+    'model_fps', 'fps',
+]
 
 #Class untuk penyimpanan dan perhitungan update metric
 class AverageMeter(object):
@@ -52,6 +59,8 @@ def test(data_loader, model, config: GlobalConfig):
     save_dir.mkdir(parents=True, exist_ok=True)
     save_dir_log = save_dir
     save_path = save_dir_log / f'test_log_{"_".join(config.select_route)}.csv'
+    pred_meta_path = save_dir_log / f'pred_meta_{"_".join(config.select_route)}.csv'
+    meta_rows = []
 
     model.eval()
 
@@ -103,23 +112,27 @@ def test(data_loader, model, config: GlobalConfig):
             log['model_elapsed_time'].append(model_elapsed_time)
             pd.DataFrame(log).to_csv(save_path, index=False)
 
-            #save metadata prediksi
-            save_dir_meta = save_dir / 'pred_meta'
-            save_dir_meta.mkdir(parents=True, exist_ok=True)
-            #isikan beberapa data
-            meta_pred = {}
-            meta_pred['rp1_pos_local'] = rp1[0].cpu().detach().numpy().tolist()
-            meta_pred['rp2_pos_local'] = rp2[0].cpu().detach().numpy().tolist()
-            meta_pred['rp1_pos_global'] = np.array([data['rp1_lat'].item(), data['rp1_lon'].item()]).tolist()
-            meta_pred['rp2_pos_global'] = np.array([data['rp2_lat'].item(), data['rp2_lon'].item()]).tolist()
-            meta_pred['robot_bearing'] = float(data['bearing_robot'].item())
-            meta_pred['robot_pos_global'] = np.array([data['lat_robot'].item(), data['lon_robot'].item()]).tolist()
-            meta_pred['model_fps'] = float(1/model_elapsed_time)
+            #simpan metadata prediksi ke satu csv, satu baris per frame
             elapsed_time = time.time() - start_time #hitung elapsedtime
-            meta_pred['fps'] = float(1/elapsed_time)
             frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
-            # with open(save_dir_meta / f"{frame_name}.yml", 'w') as dict_file:
-            #     yaml.dump(meta_pred, dict_file)
+            meta_rows.append({
+                'batch': batch_ke,
+                'frame': frame_name,
+                'rp1_x_local': float(rp1[0][0].item()),
+                'rp1_y_local': float(rp1[0][1].item()),
+                'rp2_x_local': float(rp2[0][0].item()),
+                'rp2_y_local': float(rp2[0][1].item()),
+                'rp1_lat': float(data['rp1_lat'].item()),
+                'rp1_lon': float(data['rp1_lon'].item()),
+                'rp2_lat': float(data['rp2_lat'].item()),
+                'rp2_lon': float(data['rp2_lon'].item()),
+                'robot_bearing': float(data['bearing_robot'].item()),
+                'robot_lat': float(data['lat_robot'].item()),
+                'robot_lon': float(data['lon_robot'].item()),
+                'model_fps': float(1/model_elapsed_time),
+                'fps': float(1/elapsed_time),
+            })
+            pd.DataFrame(meta_rows, columns=PRED_META_COLUMNS).to_csv(pred_meta_path, index=False)
 
             batch_ke += 1
             prog_bar.set_postfix(postfix)

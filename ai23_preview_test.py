@@ -151,6 +151,15 @@ def test(data_loader, model, config: GlobalConfig):
                 x_frame, y_frame = plot_lidfront_rpwp(config, pred_wp_np[j][0], pred_wp_np[j][1])
                 wp_lidfront_frame.append(np.array([x_frame, y_frame]))
 
+            gt_wp_np = gt_waypoints[0].cpu().detach().numpy()
+            gt_wp_lidbev_frame = []
+            gt_wp_lidfront_frame = []
+            for j in range(gt_wp_np.shape[0]):
+                x_frame, y_frame = plot_lidbev_rpwp(config, gt_wp_np[j][0], gt_wp_np[j][1])
+                gt_wp_lidbev_frame.append(np.array([x_frame, y_frame]))
+                x_frame, y_frame = plot_lidfront_rpwp(config, gt_wp_np[j][0], gt_wp_np[j][1])
+                gt_wp_lidfront_frame.append(np.array([x_frame, y_frame]))
+
             rp1_np = rp1[0].cpu().detach().numpy()
             rp2_np = rp2[0].cpu().detach().numpy()
             rp_lidbev_frame = []
@@ -194,6 +203,11 @@ def test(data_loader, model, config: GlobalConfig):
                     lidar_bev_segcol_wprp = cv2.circle(lidar_bev_segcol_wprp, (wp_lidbev_frame[k][0], wp_lidbev_frame[k][1]), radius=2, color=(255, 255, 255), thickness=-1)
                     lidar_front_segcol_wprp = cv2.circle(lidar_front_segcol_wprp, (wp_lidfront_frame[k][0], wp_lidfront_frame[k][1]), radius=2, color=(255, 255, 255), thickness=-1)
 
+                #ground truth waypoint digambar setelah prediksi agar tetap terlihat saat posisinya berimpit (kuning BGR)
+                for k in range(len(gt_wp_lidbev_frame)):
+                    lidar_bev_segcol_wprp = cv2.circle(lidar_bev_segcol_wprp, (int(gt_wp_lidbev_frame[k][0]), int(gt_wp_lidbev_frame[k][1])), radius=2, color=(0, 255, 255), thickness=-1)
+                    lidar_front_segcol_wprp = cv2.circle(lidar_front_segcol_wprp, (int(gt_wp_lidfront_frame[k][0]), int(gt_wp_lidfront_frame[k][1])), radius=2, color=(0, 255, 255), thickness=-1)
+
                 left_column_w = 1024
                 rgb_h = int(rgb_front.shape[0] * (left_column_w / rgb_front.shape[1]))
                 rgb_front_scaled = cv2.resize(rgb_front, (left_column_w, rgb_h), interpolation=cv2.INTER_LINEAR)
@@ -226,12 +240,19 @@ def test(data_loader, model, config: GlobalConfig):
                     (f"Rp2 Lat: {format(np.round(rp2_lat_val, 6), '.6f')}", ""),
                     (f"Rp2 Lon: {format(np.round(rp2_lon_val, 6), '.6f')}", ""),
                     ("", ""),
+                    ("Keterangan: ", ""),
+                    ("White: Prediction", (255, 255, 255, 255)),
+                    ("Yellow: Ground Truth", (255, 255, 0, 255)),
+                    ("", ""),
                     ("OUTPUT", ""),
                 ]
 
                 for wp_idx in range(min(3, pred_wp_np.shape[0])):
-                    txt_wp = f"Wp{wp_idx+1} Loc: x: {format(np.round(pred_wp_np[wp_idx][0], 3), '.3f')} | y: {format(np.round(pred_wp_np[wp_idx][1], 3), '.3f')}"
-                    telemetry_lines.append((txt_wp, ""))
+                    txt_wp = f"Wp{wp_idx+1} Pred: x: {format(np.round(pred_wp_np[wp_idx][0], 3), '.3f')} | y: {format(np.round(pred_wp_np[wp_idx][1], 3), '.3f')}"
+                    telemetry_lines.append((txt_wp, (255, 255, 255, 255)))
+                    if wp_idx < gt_wp_np.shape[0]:
+                        txt_gt = f"Wp{wp_idx+1} GT: x: {format(np.round(gt_wp_np[wp_idx][0], 3), '.3f')} | y: {format(np.round(gt_wp_np[wp_idx][1], 3), '.3f')}"
+                        telemetry_lines.append((txt_gt, (255, 255, 0, 255)))
 
                 telemetry_lines.extend([
                     ("", ""),
@@ -248,9 +269,9 @@ def test(data_loader, model, config: GlobalConfig):
                 draw = ImageDraw.Draw(overlay_pil)
 
                 x_offset = 12
-                for idx, (line_text, _) in enumerate(telemetry_lines):
+                for idx, (line_text, line_color) in enumerate(telemetry_lines):
                     if line_text:
-                        draw.text((x_offset, 8 + idx * line_gap), line_text, font=config.fontx, fill=(255, 255, 255, 255))
+                        draw.text((x_offset, 8 + idx * line_gap), line_text, font=config.fontx, fill=line_color if line_color else (255, 255, 255, 255))
 
                 left_column_pil = Image.fromarray(cv2.cvtColor(left_column, cv2.COLOR_BGR2RGB)).convert('RGBA')
                 left_column_pil.paste(overlay_pil, (10, 10), overlay_pil)

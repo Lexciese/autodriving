@@ -212,6 +212,9 @@ def _scatter(points, name, color, index_region, index_split, symbol="circle", si
         hoverinfo="text",
     )
     if map_mode:
+        # MapLibre culls colliding symbol icons by default, which hides most
+        # densely spaced points. Draw every marker instead.
+        common["marker"]["allowoverlap"] = True
         return _map_trace_class()(lon=lons, lat=lats, **common)
     return go.Scatter(x=lons, y=lats, **common)
 

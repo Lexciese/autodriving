@@ -27,8 +27,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 SPLIT_ORDER = ("train", "val", "test")
 SPLIT_COLORS = {"train": "#1f77b4", "val": "#ff7f0e", "test": "#2ca02c"}
 SPLIT_SYMBOLS = {"train": "circle", "val": "diamond", "test": "square"}
-# Map markers use Maki icon names; "diamond" is not one of them.
-MAP_SYMBOLS = {"train": "circle", "val": "triangle", "test": "square"}
 MAP_STYLES = ("open-street-map", "carto-positron", "carto-darkmatter", "none")
 DEFAULT_MAP_STYLE = "open-street-map"
 PNG_WIDTH, PNG_HEIGHT = 1400, 950
@@ -223,7 +221,6 @@ def build_figure(points, members, region_ids, region_meta, split_data, color_by=
                  map_style=DEFAULT_MAP_STYLE, width=1100, height=760):
     trace_class = _map_trace_class()
     map_mode = map_style != "none" and trace_class is not None
-    symbols = MAP_SYMBOLS if map_mode else SPLIT_SYMBOLS
     by_index = {p["index"] - 1: p for p in points}
     index_region, index_split = {}, {}
     for (region_id, name), indices in members.items():
@@ -249,9 +246,12 @@ def build_figure(points, members, region_ids, region_meta, split_data, color_by=
                 if not indices:
                     continue
                 members_points = [by_index[i] for i in indices]
+                # Map traces only use circles; Maki icons render black in some
+                # browsers, so shape is reserved for the plain-axis plot.
+                symbol = "circle" if map_mode else SPLIT_SYMBOLS[name]
                 fig.add_trace(_scatter(
                     members_points, f"Region {region_id} · {name} ({len(indices)})",
-                    color, index_region, index_split, symbol=symbols[name],
+                    color, index_region, index_split, symbol=symbol,
                     map_mode=map_mode,
                 ))
     else:
@@ -265,8 +265,7 @@ def build_figure(points, members, region_ids, region_meta, split_data, color_by=
                 continue
             fig.add_trace(_scatter(
                 [by_index[i] for i in indices], f"{name} ({len(indices)})",
-                SPLIT_COLORS[name], index_region, index_split,
-                symbol=symbols[name], map_mode=map_mode,
+                SPLIT_COLORS[name], index_region, index_split, map_mode=map_mode,
             ))
 
     route = split_data.get("route", "?")

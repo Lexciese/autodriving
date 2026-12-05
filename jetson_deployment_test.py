@@ -515,6 +515,7 @@ def main():
     spec.loader.exec_module(log_config)
     config = cast(Any, log_config.GlobalConfig())
     config.logdir = logdir
+    config.datadir = Path("/mnt/nvme/preload_test_split")
 
     set_seed(getattr(config, "seed", 42))
 

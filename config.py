@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from PIL import ImageFont
 
-PROJECT_ROOT = Path("/mnt/nvme/autodriving")
+PROJECT_ROOT = Path("/media/mf/SATA4TB/autodriving")
 
 class GlobalConfig:
     # General / device
@@ -23,7 +23,7 @@ class GlobalConfig:
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu_id
 
     # Data paths
-    datadir = Path("/mnt/nvme/preload_test_split") # PROJECT_ROOT / "datasetx"
+    datadir = Path("/media/mf/AUTODRIVING-4TB1/AUTODRIVING-DATASET-extracted") # PROJECT_ROOT / "datasetx"
     select_route = ["ringroad-711", "ugm_baru", "selatan", "utara"]
     polarseg_weight_path = PROJECT_ROOT / "common" / "polarseg" / "SemKITTI_PolarSeg.pt"
     segformer_weight_path = PROJECT_ROOT / "common" / "segformer" / "segformer_mit-b5_8x1_1024x1024_160k_cityscapes_20211206_072934-87a052ec.pth"

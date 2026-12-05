@@ -7,21 +7,38 @@
 #
 # logdir route mode warmup
 
-log/ai23_segdep_seq1_15_11_2026-22_04_route_ringroad-711 ugm_baru both 3
-log/ai23_segdep_seq1_15_11_2026-22_04_route_ringroad-711 ringroad-711 both 3
+log/ai23_segdep_seq1_28_11_2026-14_53_route_ugm_baru ugm_baru both 3
+log/ai23_segdep_seq1_28_11_2026-14_53_route_ugm_baru ringroad-711 both 3
+log/ai23_segdep_seq1_28_11_2026-14_53_route_ugm_baru ugm_baru;ringroad-711 both 3
 
-log/xr20_segdep_seq1_12_11_2026-22_29_route_ringroad-711 ugm_baru both 3
-log/xr20_segdep_seq1_12_11_2026-22_29_route_ringroad-711 ringroad-711 both 3
-log/xr20_segdep_seq1_12_11_2026-22_29_route_ringroad-711 ugm_baru;ringroad-711 both 3
+log/xr20_segdep_seq1_28_11_2026-14_54_route_ugm_baru ugm_baru both 3
+log/xr20_segdep_seq1_28_11_2026-14_54_route_ugm_baru ringroad-711 both 3
+log/xr20_segdep_seq1_28_11_2026-14_54_route_ugm_baru ugm_baru;ringroad-711 both 3
 
-log/xr20_segdep_seq1_12_11_2026-13_32_route_ugm_baru ugm_baru both 3
-log/xr20_segdep_seq1_12_11_2026-13_32_route_ugm_baru ringroad-711 both 3
-log/xr20_segdep_seq1_12_11_2026-13_32_route_ugm_baru ugm_baru;ringroad-711 both 3
+log/ai33_segdep_seq1_28_11_2026-14_54_route_ugm_baru ugm_baru both 3
+log/ai33_segdep_seq1_28_11_2026-14_54_route_ugm_baru ringroad-711 both 3
+log/ai33_segdep_seq1_28_11_2026-14_54_route_ugm_baru ugm_baru;ringroad-711 both 3
 
-log/ai33_segdep_seq1_12_11_2026-13_32_route_ugm_baru ugm_baru both 3
-log/ai33_segdep_seq1_12_11_2026-13_32_route_ugm_baru ringroad-711 both 3
-log/ai33_segdep_seq1_12_11_2026-13_32_route_ugm_baru ugm_baru;ringroad-711 both 3
+log/ai23_segdep_seq1_28_11_2026-14_56_route_ugm_baru_ringroad-711 ugm_baru both 3
+log/ai23_segdep_seq1_28_11_2026-14_56_route_ugm_baru_ringroad-711 ringroad-711 both 3
+log/ai23_segdep_seq1_28_11_2026-14_56_route_ugm_baru_ringroad-711 ugm_baru;ringroad-711 both 3
 
-log/ai33_segdep_seq1_12_11_2026-22_29_route_ringroad-711 ugm_baru both 3
-log/ai33_segdep_seq1_12_11_2026-22_29_route_ringroad-711 ringroad-711 both 3
-log/ai33_segdep_seq1_12_11_2026-22_29_route_ringroad-711 ugm_baru;ringroad-711 both 3
+log/ai23_segdep_seq1_28_11_2026-18_17_route_ringroad-711 ugm_baru both 3
+log/ai23_segdep_seq1_28_11_2026-18_17_route_ringroad-711 ringroad-711 both 3
+log/ai23_segdep_seq1_28_11_2026-18_17_route_ringroad-711 ugm_baru;ringroad-711 both 3
+
+log/xr20_segdep_seq1_28_11_2026-14_57_route_ugm_baru_ringroad-711 ugm_baru both 3
+log/xr20_segdep_seq1_28_11_2026-14_57_route_ugm_baru_ringroad-711 ringroad-711 both 3
+log/xr20_segdep_seq1_28_11_2026-14_57_route_ugm_baru_ringroad-711 ugm_baru;ringroad-711 both 3
+
+log/xr20_segdep_seq1_28_11_2026-18_15_route_ringroad-711 ugm_baru both 3
+log/xr20_segdep_seq1_28_11_2026-18_15_route_ringroad-711 ringroad-711 both 3
+log/xr20_segdep_seq1_28_11_2026-18_15_route_ringroad-711 ugm_baru;ringroad-711 both 3
+
+log/ai33_segdep_seq1_28_11_2026-14_57_route_ugm_baru_ringroad-711 ugm_baru both 3
+log/ai33_segdep_seq1_28_11_2026-14_57_route_ugm_baru_ringroad-711 ringroad-711 both 3
+log/ai33_segdep_seq1_28_11_2026-14_57_route_ugm_baru_ringroad-711 ugm_baru;ringroad-711 both 3
+
+log/ai33_segdep_seq1_28_11_2026-21_35_route_ringroad-711 ugm_baru both 3
+log/ai33_segdep_seq1_28_11_2026-21_35_route_ringroad-711 ringroad-711 both 3
+log/ai33_segdep_seq1_28_11_2026-21_35_route_ringroad-711 ugm_baru;ringroad-711 both 3

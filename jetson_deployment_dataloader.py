@@ -20,7 +20,7 @@ class KarrDataset(Dataset):
         self.index_map = []
         for route in self.config.select_route:
             route_path = self.config.datadir / route
-            preload_test_hdf5_path = route_path / f"preload_test_split_seq{self.config.seq_len}_pred{self.config.pred_len}.hdf5"
+            preload_test_hdf5_path = route_path / f"preload_test_split_seq{self.config.seq_len}_pred{self.config.pred_len}_hz{self.config.hz}_rp1close{self.config.rp1_close}.hdf5"
 
             with h5py.File(preload_test_hdf5_path, "r", locking=False) as preload_test_hdf5:
                 keys = sorted(preload_test_hdf5.keys(), key=int)

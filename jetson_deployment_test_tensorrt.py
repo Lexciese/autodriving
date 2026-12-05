@@ -211,6 +211,7 @@ def _load_log_config(config_path: Path):
     spec.loader.exec_module(log_config)
     config = cast(Any, log_config.GlobalConfig())
     config.logdir = config_path.parent
+    config.datadir = Path("/mnt/nvme/preload_test_split")
     return config
 
 

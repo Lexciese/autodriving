@@ -39,7 +39,7 @@ class TraceableAdaptiveAvgPool2d(nn.Module):
 
     def forward(self, x):
         out_h, out_w = self.output_size
-        in_h, in_w = x.shape[2], x.shape[3]
+        in_h, in_w = int(x.shape[2]), int(x.shape[3])
         rows = []
         for oh in range(out_h):
             h_start = (oh * in_h) // out_h
@@ -55,6 +55,31 @@ class TraceableAdaptiveAvgPool2d(nn.Module):
                 )
             rows.append(torch.cat(cols, dim=3))
         return torch.cat(rows, dim=2)
+
+
+_ORIGINAL_ADAPTIVE_AVG_POOL2D = F.adaptive_avg_pool2d
+
+
+def _traceable_adaptive_avg_pool2d(x, output_size):
+    """Trace-safe replacement for F.adaptive_avg_pool2d.
+
+    PyTorch's ONNX exporter cannot export adaptive pooling when the output size
+    is not a factor of the input size (e.g. ai33's 2x16 -> 4x8 front feature
+    map). Divisible sizes are delegated to the original implementation; only
+    the non-divisible case uses the explicit traceable implementation.
+    """
+    in_h, in_w = int(x.shape[2]), int(x.shape[3])
+    if isinstance(output_size, int):
+        output_size = (output_size, output_size)
+    output_size = tuple(
+        in_h if size is None else int(size) for size in output_size
+    )
+    out_h, out_w = output_size
+    if (out_h, out_w) == (in_h, in_w) or (
+        in_h % out_h == 0 and in_w % out_w == 0
+    ):
+        return _ORIGINAL_ADAPTIVE_AVG_POOL2D(x, output_size)
+    return TraceableAdaptiveAvgPool2d(output_size)(x)
 
 
 class TraceableGRUCell(nn.Module):
@@ -258,6 +283,67 @@ def replace_adaptive_avg_pools(module):
             replace_adaptive_avg_pools(child)
 
 
+def verify_onnx_output(onnx_path: Path, wrapper, dummy_inputs, args):
+    if getattr(args, "no_verify", False):
+        return
+
+    try:
+        import numpy as np
+        import onnxruntime as ort
+    except Exception as exc:
+        print(f"Warning: skipping ONNX verification: {exc}")
+        return
+
+    print(f"Verifying ONNX against PyTorch: {onnx_path}")
+    allow_cudnn_tf32 = torch.backends.cudnn.allow_tf32
+    allow_matmul_tf32 = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cuda.matmul.allow_tf32 = False
+    try:
+        with torch.no_grad():
+            expected = wrapper(*dummy_inputs).detach().cpu().numpy()
+    finally:
+        torch.backends.cudnn.allow_tf32 = allow_cudnn_tf32
+        torch.backends.cuda.matmul.allow_tf32 = allow_matmul_tf32
+
+    session = ort.InferenceSession(
+        str(onnx_path), providers=["CPUExecutionProvider"]
+    )
+    feeds = {}
+    for inp in session.get_inputs():
+        if inp.name not in INPUT_NAMES:
+            raise SystemExit(f"Unexpected ONNX input name: {inp.name}")
+        feeds[inp.name] = (
+            dummy_inputs[INPUT_NAMES.index(inp.name)].detach().cpu().numpy()
+        )
+    actual = session.run(None, feeds)[0]
+
+    if actual.shape != expected.shape:
+        raise SystemExit(
+            f"ONNX output shape {actual.shape} does not match PyTorch "
+            f"output shape {expected.shape}"
+        )
+
+    max_abs_diff = float(np.abs(actual - expected).max())
+    ref_scale = float(np.abs(expected).max())
+    rel_diff = max_abs_diff / max(ref_scale, 1e-9)
+    print(
+        f"ONNX verification: max_abs_diff={max_abs_diff:.3e}, "
+        f"rel_diff={rel_diff:.3e}, ref_absmax={ref_scale:.3e}"
+    )
+    if rel_diff > 5e-2:
+        raise SystemExit(
+            "ONNX output does not match PyTorch "
+            f"(relative diff {rel_diff:.3e}). Refusing to build an engine "
+            "from an incorrect graph."
+        )
+    if rel_diff > 5e-3:
+        print(
+            "Warning: ONNX output differs from PyTorch by "
+            f"{rel_diff:.3e} relative; verify the engine on target data."
+        )
+
+
 def export_onnx(model, config, args, output_dir: Path, stem: str):
     import onnx
 
@@ -280,8 +366,13 @@ def export_onnx(model, config, args, output_dir: Path, stem: str):
     if "dynamo" in inspect.signature(torch.onnx.export).parameters:
         export_kwargs["dynamo"] = False
 
-    with torch.no_grad():
-        torch.onnx.export(wrapper, dummy_inputs, str(onnx_path), **export_kwargs)
+    original_adaptive_avg_pool2d = F.adaptive_avg_pool2d
+    F.adaptive_avg_pool2d = _traceable_adaptive_avg_pool2d
+    try:
+        with torch.no_grad():
+            torch.onnx.export(wrapper, dummy_inputs, str(onnx_path), **export_kwargs)
+    finally:
+        F.adaptive_avg_pool2d = original_adaptive_avg_pool2d
 
     onnx_model = onnx.load(str(onnx_path))
     onnx.checker.check_model(onnx_model)
@@ -289,6 +380,8 @@ def export_onnx(model, config, args, output_dir: Path, stem: str):
     print("ONNX input bindings:")
     for name, shape in input_shapes.items():
         print(f"  {name}: {tuple(shape)}")
+
+    verify_onnx_output(onnx_path, wrapper, dummy_inputs, args)
 
     return onnx_path
 
@@ -655,6 +748,11 @@ def parse_args():
         "--no-simplify",
         action="store_true",
         help="Skip onnxsim simplification.",
+    )
+    parser.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Skip comparing the exported ONNX against PyTorch with onnxruntime.",
     )
     parser.add_argument(
         "--verbose",

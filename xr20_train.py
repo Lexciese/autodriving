@@ -230,7 +230,6 @@ def validate(data_loader, model, config: GlobalConfig, writer, cur_epoch):
 def main():
     parser = argparse.ArgumentParser(description="Train or continue training.")
     parser.add_argument('--seed', type=int, help="set seed value")
-    parser.add_argument('--seed', type=int, help="set seed value")
     args = parser.parse_args()
     config: GlobalConfig = GlobalConfig()
     PROJECT_ROOT = Path("/media/mf/SATA4TB/autodriving")

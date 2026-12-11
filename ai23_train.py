@@ -230,13 +230,19 @@ def main():
     parser = argparse.ArgumentParser(description="Train or continue training.")
     parser.add_argument('--resume', action='store_true', help='Prompt user to select a logdir to continue training.')
     parser.add_argument('--retrain', action='store_true', help='retrain the model in different dataset.')
+    parser.add_argument('--seed', type=int, help="set seed value")
     args = parser.parse_args()
     config: GlobalConfig = GlobalConfig()
     PROJECT_ROOT = Path("/media/mf/SATA4TB/autodriving")
     config.model = "ai23"
-    config.logdir = PROJECT_ROOT / "log" / f"{config.model}_{config.inputs}_seq1_{config.string_date}_route_{'_'.join(config.select_route)}"
+    if args.seed:
+        seed_value = args.seed
+    else:
+        seed_value = config.seed
+    set_seed(seed_value)
+    print("Set seed: ", seed_value)
+    config.logdir = PROJECT_ROOT / "log" / f"{config.model}_{config.inputs}_seq1_{config.string_date}_route_{'_'.join(config.select_route)}_seed{seed_value}"
 
-    set_seed(config.seed)
     torch.backends.cudnn.benchmark = True
     os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     os.environ["CUDA_VISIBLE_DEVICES"] = config.gpu_id

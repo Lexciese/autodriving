@@ -274,7 +274,7 @@ def main():
     sample_idx = 50
     print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
 
-    subset = Subset(test_set, test_set[sample_idx])
+    subset = Subset(test_set, sample_idx)
     dataloader_test = DataLoader(subset, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
     # layer4 keeps more spatial detail than the encoder output (which is pooled).

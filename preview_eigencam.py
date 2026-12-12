@@ -1,33 +1,29 @@
 import warnings
 warnings.filterwarnings('ignore')
 warnings.simplefilter('ignore')
-import pandas as pd
 import os
 from collections import OrderedDict
+from pathlib import Path
+import importlib.util
+from typing import cast
+
 import torch
 import cv2
 import time
 import numpy as np
-import torchvision.transforms as transforms
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Subset
 import torch.nn.functional as F
 torch.backends.cudnn.benchmark = True
 
 from pytorch_grad_cam import EigenCAM
-from pytorch_grad_cam.utils.image import show_cam_on_image, scale_cam_image
-from PIL import Image
-from PIL import Image, ImageDraw, ImageFont
+from pytorch_grad_cam.utils.image import show_cam_on_image
 from tqdm import tqdm
 
-from xr20_model import xr20
-from ai23_model import ai23_wrapper
-from ai33_model import ai33
+from ai23_model import ai23, ai23_wrapper
 
-from preprocess_util import plot_lidbev_rpwp, plot_lidfront_rpwp, plot_sdc_rpwp, colorize_seg, colorize_logdepth
+from preprocess_util import colorize_seg, colorize_logdepth
 from a_dataloader import KarrDataset, SplitDataset
 from config import GlobalConfig, select_logdir, set_seed
-import importlib.util
-from typing import cast
 
 PRED_META_COLUMNS = [
     'batch', 'frame',
@@ -50,9 +46,29 @@ class AverageMeter(object):
         self.count += n
         self.avg = self.sum / self.count
 
-def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
+
+class LatestFrameEigenCAM(EigenCAM):
+    """EigenCAM that uses the last invocation of each target layer.
+
+    ai23 calls each encoder once per timestep, so BaseCAM's default
+    activations[0] would correspond to the oldest frame while the overlay shows
+    the latest frame. The encoder features are summed over time, so this is still
+    a per-frame proxy for the temporal feature, but it stays time-aligned.
+    """
+    def compute_cam_per_layer(self, input_tensor, targets, eigen_smooth):
+        n_layers = len(self.target_layers)
+        activations = self.activations_and_grads.activations
+        if n_layers and len(activations) > n_layers:
+            self.activations_and_grads.activations = activations[-n_layers:]
+            try:
+                return super().compute_cam_per_layer(input_tensor, targets, eigen_smooth)
+            finally:
+                self.activations_and_grads.activations = activations
+        return super().compute_cam_per_layer(input_tensor, targets, eigen_smooth)
+
+
+def test(data_loader, model, cam, config: GlobalConfig):
     cam_bev, cam_fro = cam
-    target_layer_bev, target_layer_fro = cam_target_layer
     score = {
         'total_metric': AverageMeter(),
         'wp_metric': AverageMeter()
@@ -98,38 +114,56 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
             gt_waypoints = [torch.stack(data['waypoints'][j], dim=1).to(config.gpu_device, dtype=config.dtype) for j in range(0, config.pred_len)]
             gt_waypoints = torch.stack(gt_waypoints, dim=1).to(config.gpu_device, dtype=config.dtype)
 
-            bev_seg = bev_segs[-1]
-            bev_dep = bev_deps[-1]
-            front_seg = front_segs[-1]
-            front_dep = front_deps[-1]
-            if isinstance(bev_seg, torch.Tensor):
-                bev_seg = bev_seg.cpu().numpy()
-                bev_dep = bev_dep.cpu().numpy()
-                front_seg = front_seg.cpu().numpy()
-                front_dep = front_dep.cpu().numpy()
+            bev_seg_np = bev_segs[-1].detach().cpu().numpy()
+            bev_dep_np = bev_deps[-1].detach().cpu().numpy()
+            front_seg_np = front_segs[-1].detach().cpu().numpy()
+            front_dep_np = front_deps[-1].detach().cpu().numpy()
 
             colmap = config.SEG_CLASSES['colors']
-            lidar_bev_segcol = np.asarray(colorize_seg(bev_seg, colmap), dtype=np.uint8)
-            lidar_bev_depcol = np.asarray(colorize_logdepth(bev_dep), dtype=np.uint8)
-            lidar_front_segcol = np.asarray(colorize_seg(front_seg, colmap), dtype=np.uint8)
-            lidar_front_depcol = np.asarray(colorize_logdepth(front_dep), dtype=np.uint8)
+            lidar_bev_segcol = np.asarray(colorize_seg(bev_seg_np, colmap), dtype=np.uint8)
+            lidar_bev_depcol = np.asarray(colorize_logdepth(bev_dep_np), dtype=np.uint8)
+            lidar_front_segcol = np.asarray(colorize_seg(front_seg_np, colmap), dtype=np.uint8)
+            lidar_front_depcol = np.asarray(colorize_logdepth(front_dep_np), dtype=np.uint8)
             lidar_bev_segcol = cv2.cvtColor(lidar_bev_segcol, cv2.COLOR_RGB2BGR)
             lidar_bev_depcol = cv2.cvtColor(lidar_bev_depcol, cv2.COLOR_RGB2BGR)
             lidar_front_segcol = cv2.cvtColor(lidar_front_segcol, cv2.COLOR_RGB2BGR)
             lidar_front_depcol = cv2.cvtColor(lidar_front_depcol, cv2.COLOR_RGB2BGR)
 
-            #forward pass
+            # forward pass
+            model_input = [bev_segs, bev_deps, front_segs, front_deps, rp1, rp2, gt_velocity]
+            model.set_inputs(*model_input)
             model_start_time = time.time()
-            input = [bev_segs, bev_deps, front_segs, front_deps, rp1, rp2, gt_velocity]
-            pred_wp = model(input)
+            pred_wp = model(model_input)
             model_elapsed_time = time.time() - model_start_time
 
-            bev_cam = cam_bev(input, targets=None)
-            bev_dep_float = lidar_bev_depcol.astype(np.float32) / 255.0
-            bev_cam_image = show_cam_on_image(bev_dep_float, bev_cam[0], use_rgb=False)
+            bev_cam = cam_bev(bev_deps[-1], targets=None)[0]
+            fro_cam = cam_fro(front_deps[-1], targets=None)[0]
 
-            cv2.imwrite(str(save_dir / "cam.jpg"), bev_cam_image, [cv2.IMWRITE_JPEG_QUALITY, 90])
-            cv2.imwrite(str(save_dir / "lidar_bev_depcol.jpg"), lidar_bev_depcol, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
+            frame_stem = Path(str(frame_name)).stem or f"batch_{batch_ke:05d}"
+
+            bev_base = lidar_bev_segcol if config.inputs == 'seg' else lidar_bev_depcol
+            front_base = lidar_front_segcol if config.inputs == 'seg' else lidar_front_depcol
+
+            save_frame = getattr(config, "save_cam_frame", True)
+            save_hstack = getattr(config, "save_cam_hstack", True)
+            image_weight = getattr(config, "cam_image_weight", 0.6)
+            jpeg_opts = [cv2.IMWRITE_JPEG_QUALITY, 90]
+
+            for tag, base_img, cam_map in (("bev", bev_base, bev_cam), ("front", front_base, fro_cam)):
+                if not (save_frame or save_hstack):
+                    continue
+
+                overlay = show_cam_on_image(base_img.astype(np.float32) / 255.0, cam_map, use_rgb=False, image_weight=image_weight)
+
+                if save_frame:
+                    cv2.imwrite(str(save_dir / f"cam_{tag}_{frame_stem}.jpg"), overlay, jpeg_opts)
+                if save_hstack:
+                    cv2.imwrite(
+                        str(save_dir / f"cam_{tag}_hstack_{frame_stem}.jpg"),
+                        np.hstack([base_img, overlay]),
+                        jpeg_opts,
+                    )
 
             #compute metric
             metric_wp = F.l1_loss(pred_wp, gt_waypoints)
@@ -154,7 +188,6 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
 
             #simpan metadata prediksi ke satu csv, satu baris per frame
             elapsed_time = time.time() - start_time #hitung elapsedtime
-            frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
             meta_rows.append({
                 'batch': batch_ke,
                 'frame': frame_name,
@@ -220,8 +253,12 @@ def main():
 
     #IMPORT MODEL dan load bobot
     print("IMPORT ARSITEKTUR DL DAN COMPILE")
-    model = ai23_wrapper(config, device=config.gpu_device).to(config.gpu_device, dtype=config.dtype)
-    model.load_state_dict(torch.load(config.logdir / 'best_model.pth'))
+    # Build the real model first: the checkpoint uses unprefixed keys, while
+    # ai23_wrapper stores it under "model.". Load, then wrap for grad-cam.
+    base_model = ai23(config, device=config.gpu_device).to(config.gpu_device, dtype=config.dtype)
+    base_model.load_state_dict(torch.load(config.logdir / 'best_model.pth', map_location=config.gpu_device))
+    model = ai23_wrapper(base_model).to(config.gpu_device, dtype=config.dtype)
+    model.eval()
 
     karr_dataset = KarrDataset(config=config, phase="train") # change to "test" when deploy
     split_dataset = SplitDataset(karr_dataset)
@@ -230,17 +267,27 @@ def main():
     val_set     = split_dataset.val_set
     test_set    = split_dataset.test_set
 
-    subset = Subset(test_set, [50])
+    if len(test_set) == 0:
+        raise RuntimeError("Test split is empty; cannot run the CAM preview.")
+    sample_idx = int(getattr(config, "cam_sample_idx", 50))
+    sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
+    print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
+
+    subset = Subset(test_set, [sample_idx])
     dataloader_test = DataLoader(subset, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
-    target_layer_bev = [model.bev_encoder_block]
-    target_layer_fro = [model.fro_encoder_block]
-    cam_bev = EigenCAM(model, target_layer_bev)
-    cam_fro = EigenCAM(model, target_layer_fro)
+    # layer4 keeps more spatial detail than the encoder output (which is pooled).
+    target_layer_bev = [base_model.bev_encoder_block.layer4]
+    target_layer_fro = [base_model.fro_encoder_block.layer4]
+    # numpy's SVD in EigenCAM does not support fp16/bf16 activations.
+    reshape_transform = None
+    if config.dtype in (torch.float16, torch.bfloat16):
+        reshape_transform = lambda t: t.float()
+    cam_bev = LatestFrameEigenCAM(model, target_layer_bev, reshape_transform=reshape_transform)
+    cam_fro = LatestFrameEigenCAM(model, target_layer_fro, reshape_transform=reshape_transform)
     cam = [cam_bev, cam_fro]
-    cam_target_layer = [target_layer_bev, target_layer_fro]
 
-    test_log = test(dataloader_test, model, cam, cam_target_layer, config)
+    test_log = test(dataloader_test, model, cam, config)
 
     torch.cuda.empty_cache()
 

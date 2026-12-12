@@ -78,8 +78,6 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
     with torch.no_grad():
         prog_bar = tqdm(total=len(data_loader))
 
-        # data_loader = data_loader[:]
-        data_loader = data_loader[50]
         for data in data_loader:
             start_time = time.time()
             bev_segs = []
@@ -226,7 +224,9 @@ def main():
     train_set   = split_dataset.train_set
     val_set     = split_dataset.val_set
     test_set    = split_dataset.test_set
-    dataloader_test = DataLoader(test_set, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
+
+    subset = Subset(test_set, [50])
+    dataloader_test = DataLoader(subset, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
     target_layer_bev = [model.bev_encoder_block]
     target_layer_fro = [model.fro_encoder_block]

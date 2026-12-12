@@ -2,6 +2,7 @@ import warnings
 warnings.filterwarnings('ignore')
 warnings.simplefilter('ignore')
 import os
+import argparse
 from collections import OrderedDict
 from pathlib import Path
 import importlib.util
@@ -20,10 +21,18 @@ from pytorch_grad_cam.utils.image import show_cam_on_image
 from tqdm import tqdm
 
 from ai23_model import ai23, ai23_wrapper
+from xr20_model import xr20, xr20_wrapper
+from ai33_model import ai33, ai33_wrapper
 
 from preprocess_util import colorize_seg, colorize_logdepth
 from a_dataloader import KarrDataset, SplitDataset
 from config import GlobalConfig, select_logdir, set_seed
+
+MODEL_REGISTRY = {
+    "ai23": (ai23, ai23_wrapper, "layer4"),
+    "xr20": (xr20, xr20_wrapper, "layer4"),
+    "ai33": (ai33, ai33_wrapper, "adapter"),
+}
 
 PRED_META_COLUMNS = [
     'batch', 'frame',
@@ -231,6 +240,10 @@ def test(data_loader, model, cam, config: GlobalConfig):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", choices=MODEL_REGISTRY, default=None)
+    args = parser.parse_args()
+
     # Load default config
     config: GlobalConfig = GlobalConfig()
 
@@ -245,6 +258,12 @@ def main():
     # config.select_route = ["ringroad-711", "ugm_baru", "selatan", "utara"]
     config.select_route = ["ugm_baru"]
 
+    model_name = args.model or next(
+        (name for name in MODEL_REGISTRY if logdir.name.startswith(name)), "ai23"
+    )
+    model_cls, wrapper_cls, target_attr = MODEL_REGISTRY[model_name]
+    print(f"Using model: {model_name}")
+
     set_seed(getattr(config, "seed", 42))
 
     torch.backends.cudnn.benchmark = True
@@ -253,11 +272,9 @@ def main():
 
     #IMPORT MODEL dan load bobot
     print("IMPORT ARSITEKTUR DL DAN COMPILE")
-    # Build the real model first: the checkpoint uses unprefixed keys, while
-    # ai23_wrapper stores it under "model.". Load, then wrap for grad-cam.
-    base_model = ai23(config, device=config.gpu_device).to(config.gpu_device, dtype=config.dtype)
+    base_model = model_cls(config, device=config.gpu_device).to(config.gpu_device, dtype=config.dtype)
     base_model.load_state_dict(torch.load(config.logdir / 'best_model.pth', map_location=config.gpu_device))
-    model = ai23_wrapper(base_model).to(config.gpu_device, dtype=config.dtype)
+    model = wrapper_cls(base_model).to(config.gpu_device, dtype=config.dtype)
     model.eval()
 
     karr_dataset = KarrDataset(config=config, phase="train") # change to "test" when deploy
@@ -276,9 +293,8 @@ def main():
     sample = test_set[sample_idx]
     dataloader_test = DataLoader([sample], batch_size=1, shuffle=False, num_workers=0, pin_memory=True)
 
-    # layer4 keeps more spatial detail than the encoder output (which is pooled).
-    target_layer_bev = [base_model.bev_encoder_block.layer4]
-    target_layer_fro = [base_model.fro_encoder_block.layer4]
+    target_layer_bev = [getattr(base_model.bev_encoder_block, target_attr)]
+    target_layer_fro = [getattr(base_model.fro_encoder_block, target_attr)]
     reshape_transform = None
     if config.dtype in (torch.float16, torch.bfloat16):
         reshape_transform = lambda t: t.float()

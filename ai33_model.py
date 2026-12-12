@@ -111,3 +111,20 @@ class ai33(nn.Module):
         pred_wp = torch.stack(out_wp, dim=1)
 
         return pred_wp
+
+
+class ai33_wrapper(torch.nn.Module):
+    def __init__(self, model: ai33):
+        super().__init__()
+        self.model = model
+        self.aux_inputs = None
+
+    def set_inputs(self, *inputs):
+        self.aux_inputs = inputs
+
+    def forward(self, ref_tensor):
+        if isinstance(ref_tensor, (list, tuple)):
+            return self.model(*ref_tensor)
+        if self.aux_inputs is None:
+            raise RuntimeError("set_inputs() must be called before running the CAM forward pass")
+        return self.model(*self.aux_inputs)

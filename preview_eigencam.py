@@ -125,7 +125,7 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
             model_elapsed_time = time.time() - model_start_time
 
             # compute CAM
-            bev_cam = cam_bev(input)
+            bev_cam = cam_bev(input, targets=None)
             bev_cam_image = show_cam_on_image(lidar_bev_depcol, bev_cam, use_rgb=False)
             bev_cam_render = Image.fromarray(bev_cam_image)
             cv2.imwrite(save_dir / "cam.jpg", bev_cam_render, [cv2.IMWRITE_JPEG_QUALITY, 90])

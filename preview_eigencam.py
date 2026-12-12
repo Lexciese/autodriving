@@ -11,7 +11,7 @@ import torch
 import cv2
 import time
 import numpy as np
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 import torch.nn.functional as F
 torch.backends.cudnn.benchmark = True
 
@@ -269,14 +269,12 @@ def main():
 
     if len(test_set) == 0:
         raise RuntimeError("Test split is empty; cannot run the CAM preview.")
-    # sample_idx = int(getattr(config, "cam_sample_idx", 50))
-    # sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
-    sample_idx = 50
+    sample_idx = int(getattr(config, "cam_sample_idx", 50))
+    sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
     print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
 
-    # subset = Subset(test_set, sample_idx)
     sample = test_set[sample_idx]
-    dataloader_test = DataLoader(sample, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
+    dataloader_test = DataLoader([sample], batch_size=1, shuffle=False, num_workers=0, pin_memory=True)
 
     # layer4 keeps more spatial detail than the encoder output (which is pooled).
     target_layer_bev = [base_model.bev_encoder_block.layer4]

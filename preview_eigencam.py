@@ -242,6 +242,7 @@ def test(data_loader, model, cam, config: GlobalConfig):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", choices=MODEL_REGISTRY, default=None)
+    parser.add_argument("--index", type=int)
     args = parser.parse_args()
 
     # Load default config
@@ -286,7 +287,10 @@ def main():
 
     if len(test_set) == 0:
         raise RuntimeError("Test split is empty; cannot run the CAM preview.")
-    sample_idx = int(getattr(config, "cam_sample_idx", 50))
+    if args.index:
+        sample_idx = args.index
+    else:
+        sample_idx = 50
     sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
     print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
 

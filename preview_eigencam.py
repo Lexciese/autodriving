@@ -109,10 +109,10 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
                 front_dep = front_dep.cpu().numpy()
 
             colmap = config.SEG_CLASSES['colors']
-            lidar_bev_segcol = colorize_seg(bev_seg, colmap)
-            lidar_bev_depcol = colorize_logdepth(bev_dep)
-            lidar_front_segcol = colorize_seg(front_seg, colmap)
-            lidar_front_depcol = colorize_logdepth(front_dep)
+            lidar_bev_segcol = np.asarray(colorize_seg(bev_seg, colmap), dtype=np.uint8)
+            lidar_bev_depcol = np.asarray(colorize_logdepth(bev_dep), dtype=np.uint8)
+            lidar_front_segcol = np.asarray(colorize_seg(front_seg, colmap), dtype=np.uint8)
+            lidar_front_depcol = np.asarray(colorize_logdepth(front_dep), dtype=np.uint8)
             lidar_bev_segcol = cv2.cvtColor(lidar_bev_segcol, cv2.COLOR_RGB2BGR)
             lidar_bev_depcol = cv2.cvtColor(lidar_bev_depcol, cv2.COLOR_RGB2BGR)
             lidar_front_segcol = cv2.cvtColor(lidar_front_segcol, cv2.COLOR_RGB2BGR)
@@ -124,14 +124,12 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
             pred_wp = model(input)
             model_elapsed_time = time.time() - model_start_time
 
-            # compute CAM
             bev_cam = cam_bev(input, targets=None)
-            bev_cam_image = show_cam_on_image(lidar_bev_depcol, bev_cam, use_rgb=False)
-            bev_cam_render = Image.fromarray(bev_cam_image)
-            cv2.imwrite(save_dir / "cam.jpg", bev_cam_render, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            bev_dep_float = lidar_bev_depcol.astype(np.float32) / 255.0
+            bev_cam_image = show_cam_on_image(bev_dep_float, bev_cam[0], use_rgb=False)
 
-            lidar_bev_depcol_render = Image.fromarray(lidar_bev_depcol)
-            cv2.imwrite(save_dir / "lidar_bev_depcol.jpg", lidar_bev_depcol_render, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            cv2.imwrite(str(save_dir / "cam.jpg"), bev_cam_image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            cv2.imwrite(str(save_dir / "lidar_bev_depcol.jpg"), lidar_bev_depcol, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
             #compute metric
             metric_wp = F.l1_loss(pred_wp, gt_waypoints)

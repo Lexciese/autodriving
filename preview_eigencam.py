@@ -113,6 +113,10 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
             lidar_bev_depcol = colorize_logdepth(bev_dep)
             lidar_front_segcol = colorize_seg(front_seg, colmap)
             lidar_front_depcol = colorize_logdepth(front_dep)
+            lidar_bev_segcol = cv2.cvtColor(lidar_bev_segcol, cv2.COLOR_RGB2BGR)
+            lidar_bev_depcol = cv2.cvtColor(lidar_bev_depcol, cv2.COLOR_RGB2BGR)
+            lidar_front_segcol = cv2.cvtColor(lidar_front_segcol, cv2.COLOR_RGB2BGR)
+            lidar_front_depcol = cv2.cvtColor(lidar_front_depcol, cv2.COLOR_RGB2BGR)
 
             #forward pass
             model_start_time = time.time()
@@ -121,10 +125,13 @@ def test(data_loader, model, cam, cam_target_layer, config: GlobalConfig):
             model_elapsed_time = time.time() - model_start_time
 
             # compute CAM
-            bev_cam = cam_bev(input)[0, :, :]
-            cam_image = show_cam_on_image(lidar_bev_depcol, bev_cam, use_rgb=True)
-            render_image = Image.fromarray(cam_image)
-            cv2.imwrite(save_dir / "cam.jpg", render_image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            bev_cam = cam_bev(input)
+            bev_cam_image = show_cam_on_image(lidar_bev_depcol, bev_cam, use_rgb=False)
+            bev_cam_render = Image.fromarray(bev_cam_image)
+            cv2.imwrite(save_dir / "cam.jpg", bev_cam_render, [cv2.IMWRITE_JPEG_QUALITY, 90])
+
+            lidar_bev_depcol_render = Image.fromarray(lidar_bev_depcol)
+            cv2.imwrite(save_dir / "lidar_bev_depcol.jpg", lidar_bev_depcol_render, [cv2.IMWRITE_JPEG_QUALITY, 90])
 
             #compute metric
             metric_wp = F.l1_loss(pred_wp, gt_waypoints)

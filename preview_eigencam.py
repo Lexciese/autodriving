@@ -269,17 +269,17 @@ def main():
 
     if len(test_set) == 0:
         raise RuntimeError("Test split is empty; cannot run the CAM preview.")
-    sample_idx = int(getattr(config, "cam_sample_idx", 50))
-    sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
+    # sample_idx = int(getattr(config, "cam_sample_idx", 50))
+    # sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
+    sample_idx = 50
     print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
 
-    subset = Subset(test_set, [sample_idx])
+    subset = Subset(test_set, test_set[sample_idx])
     dataloader_test = DataLoader(subset, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
     # layer4 keeps more spatial detail than the encoder output (which is pooled).
     target_layer_bev = [base_model.bev_encoder_block.layer4]
     target_layer_fro = [base_model.fro_encoder_block.layer4]
-    # numpy's SVD in EigenCAM does not support fp16/bf16 activations.
     reshape_transform = None
     if config.dtype in (torch.float16, torch.bfloat16):
         reshape_transform = lambda t: t.float()

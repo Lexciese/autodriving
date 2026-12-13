@@ -160,26 +160,26 @@ def test(data_loader, model, cam, config: GlobalConfig):
             frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
             frame_stem = Path(str(frame_name)).stem or f"batch_{batch_ke:05d}"
 
-            bev_base = lidar_bev_segcol if config.inputs == 'seg' else lidar_bev_depcol
-            front_base = lidar_front_segcol if config.inputs == 'seg' else lidar_front_depcol
-
             save_frame = getattr(config, "save_cam_frame", True)
             save_hstack = getattr(config, "save_cam_hstack", True)
             image_weight = getattr(config, "cam_image_weight", 0.6)
             jpeg_opts = [cv2.IMWRITE_JPEG_QUALITY, 90]
 
-            for tag, base_img, cam_map in (("bev", bev_base, bev_cam), ("front", front_base, fro_cam)):
+            for tag, seg_img, depth_img, cam_map in (
+                ("bev", lidar_bev_segcol, lidar_bev_depcol, bev_cam),
+                ("front", lidar_front_segcol, lidar_front_depcol, fro_cam),
+            ):
                 if not (save_frame or save_hstack):
                     continue
 
-                overlay = show_cam_on_image(base_img.astype(np.float32) / 255.0, cam_map, use_rgb=False, image_weight=image_weight)
+                overlay = show_cam_on_image(depth_img.astype(np.float32) / 255.0, cam_map, use_rgb=False, image_weight=image_weight)
 
                 if save_frame:
                     cv2.imwrite(str(save_dir / f"cam_{tag}_{frame_stem}.jpg"), overlay, jpeg_opts)
                 if save_hstack:
                     cv2.imwrite(
                         str(save_dir / f"cam_{tag}_hstack_{frame_stem}.jpg"),
-                        np.hstack([base_img, overlay]),
+                        np.hstack([seg_img, overlay]),
                         jpeg_opts,
                     )
 

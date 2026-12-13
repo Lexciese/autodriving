@@ -31,8 +31,17 @@ from config import GlobalConfig, select_logdir, set_seed
 MODEL_REGISTRY = {
     "ai23": (ai23, ai23_wrapper, "layer4"),
     "xr20": (xr20, xr20_wrapper, "layer4"),
-    "ai33": (ai33, ai33_wrapper, "adapter"),
+    "ai33": (ai33, ai33_wrapper, ("backbone", 8)),
 }
+
+
+def resolve_target_layer(block, spec):
+    if isinstance(spec, str):
+        return getattr(block, spec)
+    layer = block
+    for part in spec:
+        layer = layer[part] if isinstance(part, int) else getattr(layer, part)
+    return layer
 
 PRED_META_COLUMNS = [
     'batch', 'frame',
@@ -307,8 +316,8 @@ def main():
     sample = test_set[sample_idx]
     dataloader_test = DataLoader([sample], batch_size=1, shuffle=False, num_workers=0, pin_memory=True)
 
-    target_layer_bev = [getattr(base_model.bev_encoder_block, target_attr)]
-    target_layer_fro = [getattr(base_model.fro_encoder_block, target_attr)]
+    target_layer_bev = [resolve_target_layer(base_model.bev_encoder_block, target_attr)]
+    target_layer_fro = [resolve_target_layer(base_model.fro_encoder_block, target_attr)]
     reshape_transform = None
     if config.dtype in (torch.float16, torch.bfloat16):
         reshape_transform = lambda t: t.float()

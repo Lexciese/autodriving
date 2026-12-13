@@ -361,6 +361,9 @@ def test(data_loader, model, config: GlobalConfig):
 
 def main():
     parser = argparse.ArgumentParser(description="Preview offline test with waypoint overlay video.")
+    parser.add_argument("--logdir", type=Path, default=None,
+                        help="log run directory containing config.py and best_model.pth; "
+                             "when omitted, the interactive selector is used")
     parser.add_argument("--route", action="append", metavar="ROUTE",
                         help='route to preview; repeat for multiple routes, e.g. --route "a" --route "b". '
                              'Defaults to GlobalConfig.select_route')
@@ -379,7 +382,15 @@ def main():
     config: GlobalConfig = GlobalConfig()
 
     # Load config from the selected log run
-    logdir = select_logdir()
+    if args.logdir is not None:
+        logdir = args.logdir.expanduser().resolve()
+        if not logdir.is_dir():
+            parser.error(f"--logdir is not a directory: {logdir}")
+        missing = [name for name in ("config.py", "best_model.pth") if not (logdir / name).is_file()]
+        if missing:
+            parser.error(f"--logdir {logdir} is incomplete, missing: {', '.join(missing)}")
+    else:
+        logdir = select_logdir()
     config_path = logdir / "config.py"
     spec = importlib.util.spec_from_file_location("config", config_path)
     log_config = importlib.util.module_from_spec(spec)

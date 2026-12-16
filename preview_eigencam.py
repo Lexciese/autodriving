@@ -25,6 +25,7 @@ from xr20_model import xr20, xr20_wrapper
 from ai33_model import ai33, ai33_wrapper
 
 from preprocess_util import colorize_seg, colorize_logdepth
+from preview_cam_util import build_preview_frame, get_rgb_frame
 from a_dataloader import KarrDataset, SplitDataset
 from config import GlobalConfig, select_logdir, set_seed
 
@@ -85,7 +86,7 @@ class LatestFrameEigenCAM(EigenCAM):
         return super().compute_cam_per_layer(input_tensor, targets, eigen_smooth)
 
 
-def test(data_loader, model, cam, config: GlobalConfig):
+def test(data_loader, model, cam, config: GlobalConfig, mode="single"):
     cam_bev, cam_fro = cam
     score = {
         'total_metric': AverageMeter(),
@@ -100,13 +101,24 @@ def test(data_loader, model, cam, config: GlobalConfig):
     ])
     batch_ke = 1
 
+    if len(config.select_route) != 1:
+        raise ValueError("preview requires exactly one select_route per call")
+    route = config.select_route[0]
+
     save_dir = config.logdir / "offline_test"
     save_dir.mkdir(parents=True, exist_ok=True)
     save_dir_log = save_dir
     save_path = save_dir_log / f'test_log_{"_".join(config.select_route)}.csv'
     pred_meta_path = save_dir_log / f'pred_meta_{"_".join(config.select_route)}.csv'
+    video_path = save_dir_log / f"preview_video_eigencam_{route}.avi"
     meta_rows = []
 
+    save_frame = getattr(config, "save_cam_frame", True)
+    save_hstack = getattr(config, "save_cam_hstack", True)
+    image_weight = getattr(config, "cam_image_weight", 0.6)
+    jpeg_opts = [cv2.IMWRITE_JPEG_QUALITY, 90]
+
+    out_video = None
     model.eval()
 
     with torch.no_grad():
@@ -160,28 +172,23 @@ def test(data_loader, model, cam, config: GlobalConfig):
             frame_name = data['filename'][0] if isinstance(data['filename'], (list, tuple)) else data['filename']
             frame_stem = Path(str(frame_name)).stem or f"batch_{batch_ke:05d}"
 
+            rgb_front = get_rgb_frame(config, frame_stem, data['rgb'][-1])
+
             bev_base = lidar_bev_segcol if config.inputs == 'seg' else lidar_bev_depcol
             front_base = lidar_front_segcol if config.inputs == 'seg' else lidar_front_depcol
+            bev_overlay = show_cam_on_image(bev_base.astype(np.float32) / 255.0, bev_cam, use_rgb=False, image_weight=image_weight)
+            front_overlay = show_cam_on_image(front_base.astype(np.float32) / 255.0, fro_cam, use_rgb=False, image_weight=image_weight)
 
-            save_frame = getattr(config, "save_cam_frame", True)
-            save_hstack = getattr(config, "save_cam_hstack", True)
-            image_weight = getattr(config, "cam_image_weight", 0.6)
-            jpeg_opts = [cv2.IMWRITE_JPEG_QUALITY, 90]
-
-            for tag, base_img, cam_map in (("bev", bev_base, bev_cam), ("front", front_base, fro_cam)):
-                if not (save_frame or save_hstack):
-                    continue
-
-                overlay = show_cam_on_image(base_img.astype(np.float32) / 255.0, cam_map, use_rgb=False, image_weight=image_weight)
-
-                if save_frame:
-                    cv2.imwrite(str(save_dir / f"cam_{tag}_{frame_stem}.jpg"), overlay, jpeg_opts)
-                if save_hstack:
-                    cv2.imwrite(
-                        str(save_dir / f"cam_{tag}_hstack_{frame_stem}.jpg"),
-                        np.hstack([base_img, overlay]),
-                        jpeg_opts,
-                    )
+            if mode == "single":
+                for tag, base_img, overlay in (("bev", bev_base, bev_overlay), ("front", front_base, front_overlay)):
+                    if save_frame:
+                        cv2.imwrite(str(save_dir / f"cam_{tag}_{frame_stem}.jpg"), overlay, jpeg_opts)
+                    if save_hstack:
+                        cv2.imwrite(
+                            str(save_dir / f"cam_{tag}_hstack_{frame_stem}.jpg"),
+                            np.hstack([base_img, overlay]),
+                            jpeg_opts,
+                        )
 
             #compute metric
             metric_wp = F.l1_loss(pred_wp, gt_waypoints)
@@ -225,6 +232,38 @@ def test(data_loader, model, cam, config: GlobalConfig):
             })
             # pd.DataFrame(meta_rows, columns=PRED_META_COLUMNS).to_csv(pred_meta_path, index=False)
 
+            pred_wp_np = pred_wp[0].detach().cpu().numpy()
+            gt_wp_np = gt_waypoints[0].detach().cpu().numpy()
+            rp1_np = rp1[0].detach().cpu().numpy()
+            rp2_np = rp2[0].detach().cpu().numpy()
+            final_img = build_preview_frame(
+                config, frame_stem, rgb_front,
+                lidar_bev_segcol, lidar_bev_depcol, lidar_front_segcol, lidar_front_depcol,
+                bev_overlay, front_overlay,
+                rp1_np, rp2_np, pred_wp_np, gt_wp_np,
+                total_metric, model_elapsed_time,
+                float(data['velocity'].flatten()[0].item()),
+                float(data['bearing_robot'].item()),
+                float(data['lat_robot'].item()),
+                float(data['lon_robot'].item()),
+                float(data['rp1_lat'].item()),
+                float(data['rp1_lon'].item()),
+                float(data['rp2_lat'].item()),
+                float(data['rp2_lon'].item()),
+            )
+
+            if mode == "video":
+                if out_video is None:
+                    out_video = cv2.VideoWriter(
+                        video_path,
+                        cv2.VideoWriter_fourcc(*'DIVX'),
+                        config.fps,
+                        (final_img.shape[1], final_img.shape[0]),
+                    )
+                out_video.write(np.uint8(final_img))
+            else:
+                cv2.imwrite(str(save_dir / f"preview_eigencam_{frame_stem}.jpg"), final_img, jpeg_opts)
+
             batch_ke += 1
             prog_bar.set_postfix(postfix)
             prog_bar.update(1)
@@ -245,34 +284,54 @@ def test(data_loader, model, cam, config: GlobalConfig):
         #paste ke csv file
         # pd.DataFrame(log).to_csv(save_path, index=False)
 
+    if out_video is not None:
+        out_video.release()
+
     return log
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", choices=MODEL_REGISTRY, default=None)
-    parser.add_argument("--index", type=int)
+    parser.add_argument("--logdir", type=Path, default=None)
+    parser.add_argument("--route", action="append", metavar="ROUTE")
+    parser.add_argument("--mode", choices=["single", "video"], default="single")
+    parser.add_argument("--index", type=int, default=None)
     args = parser.parse_args()
+
+    default_routes = list(GlobalConfig.select_route)
+    routes = args.route if args.route else default_routes
+    routes = list(dict.fromkeys(routes))
+    if not routes:
+        parser.error("no routes selected")
 
     # Load default config
     config: GlobalConfig = GlobalConfig()
 
     # Load config from the selected log run
-    logdir = select_logdir()
+    if args.logdir is not None:
+        logdir = args.logdir.expanduser().resolve()
+        if not logdir.is_dir():
+            parser.error(f"--logdir is not a directory: {logdir}")
+        missing = [name for name in ("config.py", "best_model.pth") if not (logdir / name).is_file()]
+        if missing:
+            parser.error(f"--logdir {logdir} is incomplete, missing: {', '.join(missing)}")
+    else:
+        logdir = select_logdir()
     config_path = logdir / "config.py"
     spec = importlib.util.spec_from_file_location("config", config_path)
     log_config = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(log_config)
     config = cast(GlobalConfig, log_config.GlobalConfig())
     config.logdir = logdir
-    # config.select_route = ["ringroad-711", "ugm_baru", "selatan", "utara"]
-    config.select_route = ["ugm_baru"]
 
     model_name = args.model or next(
         (name for name in MODEL_REGISTRY if logdir.name.startswith(name)), "ai23"
     )
     model_cls, wrapper_cls, target_attr = MODEL_REGISTRY[model_name]
+    config.model = model_name
     print(f"Using model: {model_name}")
+    print(f"Selected route(s): {routes}")
 
     set_seed(getattr(config, "seed", 42))
 
@@ -287,25 +346,6 @@ def main():
     model = wrapper_cls(base_model).to(config.gpu_device, dtype=config.dtype)
     model.eval()
 
-    karr_dataset = KarrDataset(config=config, phase="train") # change to "test" when deploy
-    split_dataset = SplitDataset(karr_dataset)
-    total_len = split_dataset.total_len
-    train_set   = split_dataset.train_set
-    val_set     = split_dataset.val_set
-    test_set    = split_dataset.test_set
-
-    if len(test_set) == 0:
-        raise RuntimeError("Test split is empty; cannot run the CAM preview.")
-    if args.index:
-        sample_idx = args.index
-    else:
-        sample_idx = 50
-    sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
-    print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
-
-    sample = test_set[sample_idx]
-    dataloader_test = DataLoader([sample], batch_size=1, shuffle=False, num_workers=0, pin_memory=True)
-
     target_layer_bev = [resolve_target_layer(base_model.bev_encoder_block, target_attr)]
     target_layer_fro = [resolve_target_layer(base_model.fro_encoder_block, target_attr)]
     reshape_transform = None
@@ -315,9 +355,31 @@ def main():
     cam_fro = LatestFrameEigenCAM(model, target_layer_fro, reshape_transform=reshape_transform)
     cam = [cam_bev, cam_fro]
 
-    test_log = test(dataloader_test, model, cam, config)
+    for route in routes:
+        config.select_route = [route]
+        print(f"\n=== Preview route: {route} ===")
 
-    torch.cuda.empty_cache()
+        karr_dataset = KarrDataset(config=config, phase="train") # change to "test" when deploy
+        split_dataset = SplitDataset(karr_dataset)
+        test_set = split_dataset.test_set
+
+        if len(test_set) == 0:
+            print(f"Skipping route {route}: empty test split")
+            continue
+
+        if args.mode == "single":
+            sample_idx = args.index if args.index is not None else 50
+            sample_idx = min(max(sample_idx, 0), len(test_set) - 1)
+            print(f"Using test sample index {sample_idx} (test split size: {len(test_set)})")
+            sample = test_set[sample_idx]
+            dataloader_test = DataLoader([sample], batch_size=1, shuffle=False, num_workers=0, pin_memory=True)
+        else:
+            print(f"Using full test split ({len(test_set)} frames)")
+            dataloader_test = DataLoader(test_set, batch_size=1, shuffle=False, num_workers=4, pin_memory=True)
+
+        test_log = test(dataloader_test, model, cam, config, mode=args.mode)
+
+        torch.cuda.empty_cache()
 
 if __name__ == "__main__":
     main()

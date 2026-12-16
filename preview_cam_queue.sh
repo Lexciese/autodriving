@@ -33,12 +33,49 @@ run_job() {
   fi
 }
 
-run_job preview_eigencam.py \
-  --logdir log/ai23_segdep_seq1_28_11_2026-14_53_route_ugm_baru \
-  --model ai23 --route ugm_baru --mode single --index 50
+run_job preview_gradcam.py \
+  --logdir log/ai33_segdep_seq1_13_12_2026-15_42_route_ringroad-711_ugm_baru_seed24 \
+  --model ai33 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
 
 run_job preview_gradcam.py \
-  --logdir log/ai23_segdep_seq1_28_11_2026-14_53_route_ugm_baru \
-  --model ai23 --route ugm_baru --mode single --index 50
+  --logdir log/ai33_segdep_seq1_13_12_2026-15_42_route_ringroad-711_ugm_baru_seed16 \
+  --model ai33 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/ai33_segdep_seq1_11_12_2026-20_51_route_ringroad-711_ugm_baru_seed7 \
+  --model ai33 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/xr20_segdep_seq1_11_12_2026-20_50_route_ringroad-711_ugm_baru_seed24 \
+  --model xr20 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/xr20_segdep_seq1_11_12_2026-20_48_route_ringroad-711_ugm_baru_seed16 \
+  --model xr20 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/xr20_segdep_seq1_11_12_2026-20_48_route_ringroad-711_ugm_baru_seed7 \
+  --model xr20 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/ai23_segdep_seq1_11_12_2026-20_44_route_ringroad-711_ugm_baru_seed16 \
+  --model ai23 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/ai23_segdep_seq1_11_12_2026-20_44_route_ringroad-711_ugm_baru_seed24 \
+  --model ai23 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
+
+run_job preview_gradcam.py \
+  --logdir log/ai23_segdep_seq1_11_12_2026-20_43_route_ringroad-711_ugm_baru_seed7 \
+  --model ai23 --route ringroad-711 --route ugm_baru \
+  --mode video --wp 0 --dim both
 
 exit "$FAILED"

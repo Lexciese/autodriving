@@ -30,8 +30,8 @@ from a_dataloader import KarrDataset, SplitDataset
 from config import GlobalConfig, select_logdir, set_seed
 
 MODEL_REGISTRY = {
-    "ai23": (ai23, ai23_wrapper, "layer4"),
-    "xr20": (xr20, xr20_wrapper, "layer4"),
+    "ai23": (ai23, ai23_wrapper, "layer3"),
+    "xr20": (xr20, xr20_wrapper, "layer3"),
     "ai33": (ai33, ai33_wrapper, ("backbone", 8)),
 }
 

@@ -72,6 +72,8 @@ class WaypointTarget:
         self.dim = dim
 
     def __call__(self, output):
+        if self.index is None:
+            return output.sum() if self.dim is None else output[:, self.dim].sum()
         if self.dim is None:
             return output[self.index, :].sum()
         return output[self.index, self.dim]
@@ -305,7 +307,7 @@ def main():
     parser.add_argument("--route", action="append", metavar="ROUTE")
     parser.add_argument("--mode", choices=["single", "video"], default="single")
     parser.add_argument("--index", type=int, default=None)
-    parser.add_argument("--wp", type=int, default=-1)
+    parser.add_argument("--wp", default="-1")
     parser.add_argument("--dim", choices=["x", "y", "both"], default="both")
     args = parser.parse_args()
 
@@ -365,10 +367,16 @@ def main():
     cam_fro = LatestFrameGradCAM(model, target_layer_fro, reshape_transform=reshape_transform)
     cam = [cam_bev, cam_fro]
 
-    wp_index = min(max(args.wp, -config.pred_len), config.pred_len - 1)
+    if args.wp == "all":
+        wp_index = None
+    else:
+        try:
+            wp_index = min(max(int(args.wp), -config.pred_len), config.pred_len - 1)
+        except ValueError:
+            parser.error(f"--wp must be an int or 'all', got: {args.wp}")
     target_dim = {"x": 0, "y": 1, "both": None}[args.dim]
     target = WaypointTarget(wp_index, target_dim)
-    print(f"Using waypoint target: wp={wp_index}, dim={args.dim}")
+    print(f"Using waypoint target: wp={'all' if wp_index is None else wp_index}, dim={args.dim}")
 
     for route in routes:
         config.select_route = [route]

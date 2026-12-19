@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import ast
 import json
@@ -57,6 +58,10 @@ def _select_logdir(log_root=None):
             return runs[int(choice) - 1]
         print("Invalid selection, please try again.")
 
+
+def _read_seed_from_logdir_name(logdir: Path) -> int | None:
+    match = re.search(r"(?:^|_)seed(\d+)(?=_|$)", logdir.name)
+    return int(match.group(1)) if match else None
 
 def _read_gpu_id(config_path: Path, default: str | None = None) -> str | None:
     try:
@@ -683,7 +688,11 @@ def main():
     config.logdir = logdir
     config.datadir = Path("/mnt/nvme/preload_test_split")
 
-    set_seed(getattr(config, "seed", 42))
+    seed_value = _read_seed_from_logdir_name(logdir)
+    if seed_value is None:
+        seed_value = getattr(config, "seed", 42)
+    set_seed(seed_value)
+    print(f"Set seed: {seed_value}")
 
     available_route = ["ugm_baru", "ringroad-711", "utara", "selatan"]
     if len(sys.argv) == 1:

@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 import sys
 import ast
+import json
 import traceback
 import argparse
+from datetime import datetime, timedelta
 from collections import OrderedDict
 import time
 from pathlib import Path
@@ -108,7 +110,142 @@ def scoped_dataframe(log, scope: str):
         rename = {key: f"pipeline_{key}" for key in SYSTEM_METRIC_KEYS}
     return df.rename(columns=rename)
 
-def jetson_stat(jetson, config: Any):
+def _flatten_stats(obj: Any, prefix: str = "", out: OrderedDict | None = None) -> OrderedDict:
+    """Recursively flatten nested jtop data into dot-joined scalar columns."""
+    if out is None:
+        out = OrderedDict()
+    items = None
+    if isinstance(obj, dict):
+        items = obj.items()
+    elif hasattr(obj, "items") and callable(getattr(obj, "items", None)):
+        # GenericInterface objects (GPU, Memory, Fan) expose .items()
+        items = obj.items()
+    if items is not None:
+        for key, value in items:
+            _flatten_stats(value, f"{prefix}.{key}" if prefix else str(key), out)
+    elif isinstance(obj, (list, tuple)):
+        for i, value in enumerate(obj):
+            _flatten_stats(value, f"{prefix}.{i}" if prefix else str(i), out)
+    elif prefix:
+        if isinstance(obj, (datetime, timedelta)):
+            out[prefix] = str(obj)
+        elif isinstance(obj, (bool, int, float, str)) or obj is None:
+            out[prefix] = obj
+        elif isinstance(obj, (bytes, bytearray)):
+            out[prefix] = obj.decode("utf-8", errors="replace")
+        else:
+            out[prefix] = str(obj)
+    return out
+
+def _jtop_full_state(jetson):
+    """Read the complete underlying jtop service state."""
+    try:
+        parsed = json.loads(jetson.json())
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    # Fallback for older jetson-stats versions without a usable json() dump
+    state = {}
+    for key, attr in (
+        ('uptime', 'uptime'),
+        ('cpu', 'cpu'),
+        ('gpu', 'gpu'),
+        ('processes', 'processes'),
+        ('mem', 'memory'),
+        ('engines', 'engine'),
+        ('temperature', 'temperature'),
+        ('power', 'power'),
+        ('fan', 'fan'),
+    ):
+        try:
+            value = getattr(jetson, attr)
+        except Exception:
+            continue
+        state[key] = value
+    for key, attr in (('jc', 'jetson_clocks'), ('nvp', 'nvpmodel')):
+        try:
+            value = getattr(jetson, attr)
+        except Exception:
+            continue
+        if value is not None:
+            state[key] = value
+    return state
+
+def _collect_jetson_extras(jetson):
+    extras: dict[str, Any] = {}
+    try:
+        nvp = jetson.nvpmodel
+    except Exception:
+        nvp = None
+    if nvp is not None:
+        for field in ('id', 'name', 'models', 'status'):
+            try:
+                extras[f"nvpmodel.{field}"] = getattr(nvp, field)
+            except Exception:
+                pass
+    try:
+        jc = jetson.jetson_clocks
+    except Exception:
+        jc = None
+    if jc is not None:
+        for field in ('status', 'boot'):
+            try:
+                extras[f"jetson_clocks.{field}"] = getattr(jc, field)
+            except Exception:
+                pass
+        try:
+            extras["jetson_clocks.is_config"] = jc.is_config()
+        except Exception:
+            pass
+    for field in ('interval', 'interval_user'):
+        try:
+            extras[field] = getattr(jetson, field)
+        except Exception:
+            pass
+    return extras
+
+def read_jetson_board_meta(jetson):
+    """Read static board/platform/libraries metadata once per run."""
+    if jetson is None:
+        return {}
+    try:
+        return _flatten_stats(jetson.board, prefix="board")
+    except Exception as e:
+        print(f"[jtop] failed to read board metadata: {e}")
+        traceback.print_exc()
+        return {}
+
+def read_jetson_raw(jetson):
+    """Spin for one jtop update and return all available raw measurements.
+
+    Returns None when jtop is unavailable or the read failed, otherwise a flat
+    dict of every field jtop exposes for that update (full service state,
+    simplified stats view, nvpmodel/jetson_clocks details and intervals).
+    """
+    if jetson is None:
+        return None
+    try:
+        if not jetson.ok(spin=True):
+            return None
+        snapshot = _flatten_stats(_jtop_full_state(jetson))
+        try:
+            stats = jetson.stats
+            if isinstance(stats, dict):
+                snapshot.update(_flatten_stats(stats, prefix="stats"))
+        except Exception as e:
+            print(f"[jtop] failed to read simplified stats: {e}")
+        try:
+            snapshot.update(_flatten_stats(_collect_jetson_extras(jetson)))
+        except Exception as e:
+            print(f"[jtop] failed to read jtop extras: {e}")
+        return snapshot
+    except Exception as e:
+        print(f"[jtop] failed to read raw stats: {e}")
+        traceback.print_exc()
+        return None
+
+def jetson_stat(jetson, config: Any, raw_snapshot: dict | None = None):
     stat = {
         'power_w': float('nan'),
         'power_avg_w': float('nan'),
@@ -121,34 +258,33 @@ def jetson_stat(jetson, config: Any):
         'gpu_temp_c': float('nan'),
         'cpu_temp_c': float('nan'),
     }
-    if jetson is not None:
+    if jetson is not None and raw_snapshot is not None:
         try:
-            if jetson.ok(spin=True):
-                power = jetson.power['tot']
-                stat['power_w'] = power['power'] / 1000.0
-                stat['power_avg_w'] = power['avg'] / 1000.0 if 'avg' in power else stat['power_w']
+            power = jetson.power['tot']
+            stat['power_w'] = power['power'] / 1000.0
+            stat['power_avg_w'] = power['avg'] / 1000.0 if 'avg' in power else stat['power_w']
 
-                cpu = jetson.cpu['total']
-                stat['cpu_util_pct'] = min(100.0, max(0.0, cpu['user'] + cpu['nice'] + cpu['system']))
+            cpu = jetson.cpu['total']
+            stat['cpu_util_pct'] = min(100.0, max(0.0, cpu['user'] + cpu['nice'] + cpu['system']))
 
-                for name in jetson.gpu:
-                    gpu_info = jetson.gpu[name]
-                    if 'status' in gpu_info and 'load' in gpu_info['status']:
-                        stat['gpu_util_pct'] = float(gpu_info['status']['load'])
-                    if 'freq' in gpu_info and 'cur' in gpu_info['freq']:
-                        freq = gpu_info['freq']['cur']
-                        stat['gpu_freq_mhz'] = freq / 1000.0 if freq > 10000 else float(freq)
-                    break
+            for name in jetson.gpu:
+                gpu_info = jetson.gpu[name]
+                if 'status' in gpu_info and 'load' in gpu_info['status']:
+                    stat['gpu_util_pct'] = float(gpu_info['status']['load'])
+                if 'freq' in gpu_info and 'cur' in gpu_info['freq']:
+                    freq = gpu_info['freq']['cur']
+                    stat['gpu_freq_mhz'] = freq / 1000.0 if freq > 10000 else float(freq)
+                break
 
-                ram = jetson.memory['RAM']
-                stat['ram_used_mb'] = ram['used'] / 1024.0
-                stat['vram_shared_mb'] = ram['shared'] / 1024.0 if 'shared' in ram else 0.0
+            ram = jetson.memory['RAM']
+            stat['ram_used_mb'] = ram['used'] / 1024.0
+            stat['vram_shared_mb'] = ram['shared'] / 1024.0 if 'shared' in ram else 0.0
 
-                temps = jetson.temperature
-                if 'gpu' in temps and temps['gpu'].get('online', False):
-                    stat['gpu_temp_c'] = float(temps['gpu']['temp'])
-                if 'cpu' in temps and temps['cpu'].get('online', False):
-                    stat['cpu_temp_c'] = float(temps['cpu']['temp'])
+            temps = jetson.temperature
+            if 'gpu' in temps and temps['gpu'].get('online', False):
+                stat['gpu_temp_c'] = float(temps['gpu']['temp'])
+            if 'cpu' in temps and temps['cpu'].get('online', False):
+                stat['cpu_temp_c'] = float(temps['cpu']['temp'])
         except Exception as e:
             print(f"[jtop] failed to read stats: {e}")
             traceback.print_exc()
@@ -160,19 +296,23 @@ def jetson_stat(jetson, config: Any):
     return stat
 
 def measure_baseline_power(jetson, samples=5, interval=0.2):
+    """Measure idle baseline power and also return the raw jtop snapshots."""
     if jetson is None:
-        return float('nan')
+        return float('nan'), []
     readings = []
+    raw_snapshots = []
     for _ in range(samples):
-        try:
-            if jetson.ok(spin=True):
+        raw_snapshot = read_jetson_raw(jetson)
+        if raw_snapshot is not None:
+            raw_snapshots.append({'timestamp': time.time(), **raw_snapshot})
+            try:
                 power = jetson.power['tot']
                 readings.append((power['avg'] if 'avg' in power else power['power']) / 1000.0)
-        except Exception as e:
-            print(f"[jtop] failed to read baseline power: {e}")
-            traceback.print_exc()
+            except Exception as e:
+                print(f"[jtop] failed to read baseline power: {e}")
+                traceback.print_exc()
         time.sleep(interval)
-    return float(np.mean(readings)) if readings else float('nan')
+    return (float(np.mean(readings)) if readings else float('nan')), raw_snapshots
 
 def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="pipeline", output_dir: Path | None = None):
     score = {
@@ -211,10 +351,18 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
     save_dir_log = save_dir
     save_path = save_dir_log / f'test_log_{config.select_route}_{scope}.csv'
     pred_meta_path = save_dir / f'pred_meta_{"_".join(config.select_route)}_{scope}.csv'
+    raw_stat_path = save_dir / f'jetson_raw_{"_".join(config.select_route)}_{scope}.csv'
     meta_rows = []
+    raw_rows: list[dict[str, Any]] = []
 
     model.eval()
-    baseline_power_w = measure_baseline_power(jetson)
+    board_meta = read_jetson_board_meta(jetson)
+    baseline_power_w, baseline_snapshots = measure_baseline_power(jetson)
+    for snapshot in baseline_snapshots:
+        raw_row = {'batch': 'baseline', 'warmup': float('nan')}
+        raw_row.update(board_meta)
+        raw_row.update(snapshot)
+        raw_rows.append(raw_row)
     if np.isfinite(baseline_power_w):
         print(f"[jtop] baseline power: {baseline_power_w:.2f} W")
 
@@ -255,8 +403,18 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
                 model_elapsed_time = time.perf_counter() - model_start_time
                 pipeline_elapsed_time = lidar_elapsed_time + (time.perf_counter() - fetch_end_time)
 
-                #baca statistik jetson (daya, cpu, gpu, ram, vram)
-                stat = jetson_stat(jetson, config)
+                #baca statistik jetson (daya, cpu, gpu, ram, vram) + snapshot mentah jtop
+                raw_snapshot = read_jetson_raw(jetson)
+                stat = jetson_stat(jetson, config, raw_snapshot=raw_snapshot)
+                if raw_snapshot is not None:
+                    raw_row = {
+                        'batch': batch_ke,
+                        'warmup': batch_ke <= warmup_batches,
+                    }
+                    raw_row.update(board_meta)
+                    raw_row.update(raw_snapshot)
+                    raw_row['timestamp'] = time.time()
+                    raw_rows.append(raw_row)
 
                 #hitung metrik deploy turunan (energi neto memakai baseline daya idle)
                 is_warmup = batch_ke <= warmup_batches
@@ -463,6 +621,14 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
             pd.DataFrame(meta_rows, columns=PRED_META_COLUMNS).to_csv(pred_meta_path, index=False)
         except Exception as e:
             print(f"failed to save prediction metadata: {e}")
+            traceback.print_exc()
+        try:
+            raw_meta_columns = ['batch', 'warmup', 'timestamp']
+            raw_keys = sorted({key for row in raw_rows for key in row if key not in raw_meta_columns})
+            raw_df = pd.DataFrame(raw_rows).reindex(columns=raw_meta_columns + raw_keys)
+            raw_df.to_csv(raw_stat_path, index=False)
+        except Exception as e:
+            print(f"failed to save raw jetson stats: {e}")
             traceback.print_exc()
 
     return log

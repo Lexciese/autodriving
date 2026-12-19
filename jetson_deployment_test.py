@@ -1,5 +1,6 @@
 from __future__ import annotations
-
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning)
 import os
 import re
 import sys
@@ -10,6 +11,7 @@ import argparse
 from datetime import datetime, timedelta
 from collections import OrderedDict
 import time
+import shutil
 from pathlib import Path
 from typing import Any, cast
 import importlib.util
@@ -221,6 +223,137 @@ def read_jetson_board_meta(jetson):
         traceback.print_exc()
         return {}
 
+_WARNED_ONCE: set[str] = set()
+
+def _warn_once(key: str, message: str) -> None:
+    """Print a diagnostic once without corrupting an active tqdm bar."""
+    if key in _WARNED_ONCE:
+        return
+    _WARNED_ONCE.add(key)
+    tqdm.write(message)
+
+def _iter_jtop_engines(engines: Any):
+    """Yield (name, engine_dict) from grouped or flat jtop engine data."""
+    if not isinstance(engines, dict):
+        return
+    for name, value in engines.items():
+        if not isinstance(value, dict):
+            continue
+        if 'online' in value or 'cur' in value:
+            yield str(name), value
+        else:
+            yield from _iter_jtop_engines(value)
+
+def _safe_simplified_stats(jetson) -> OrderedDict:
+    """Build jtop's compact stats view without failing on missing fields."""
+    stats: dict[str, Any] = {}
+    try:
+        stats['time'] = datetime.now()
+    except Exception:
+        pass
+    try:
+        stats['uptime'] = getattr(jetson, 'uptime')
+    except Exception:
+        pass
+    try:
+        cpu = jetson.cpu
+        for idx, core in enumerate(cpu.get('cpu', [])):
+            if not isinstance(core, dict):
+                continue
+            if core.get('online', True):
+                if 'idle' in core:
+                    stats[f"CPU{idx + 1}"] = 100 - int(core['idle'])
+            else:
+                stats[f"CPU{idx + 1}"] = 'OFF'
+    except Exception:
+        pass
+    try:
+        memory = jetson.memory
+        ram = memory.get('RAM', {})
+        if isinstance(ram, dict) and ram.get('tot', 0) > 0:
+            stats['RAM'] = ram.get('used', 0) / ram['tot']
+        swap = memory.get('SWAP', {})
+        if isinstance(swap, dict) and swap.get('tot', 0) > 0:
+            stats['SWAP'] = swap.get('used', 0) / swap['tot']
+        emc = memory.get('EMC')
+        if isinstance(emc, dict) and 'val' in emc:
+            stats['EMC'] = emc['val']
+        iram = memory.get('IRAM')
+        if isinstance(iram, dict) and iram.get('tot', 0) > 0:
+            stats['IRAM'] = float(iram.get('used', 0)) / iram['tot']
+    except Exception:
+        pass
+    try:
+        gpus = jetson.gpu
+        gpu_values = gpus.values() if hasattr(gpus, 'values') else gpus
+        for idx, gpu in enumerate(gpu_values):
+            if not isinstance(gpu, dict):
+                continue
+            status = gpu.get('status')
+            if isinstance(status, dict) and 'load' in status:
+                gpu_name = 'GPU' if idx == 0 else f"GPU{idx}"
+                stats[gpu_name] = status['load']
+    except Exception:
+        pass
+    try:
+        engines = jetson.engine
+        for name, engine in _iter_jtop_engines(engines):
+            if engine.get('online', False) and 'cur' in engine:
+                stats[name] = engine['cur']
+            else:
+                stats[name] = 'OFF'
+    except Exception:
+        pass
+    try:
+        fans = jetson.fan
+        if isinstance(fans, dict):
+            for name, fan in fans.items():
+                if not isinstance(fan, dict):
+                    continue
+                for idx, speed in enumerate(fan.get('speed', [])):
+                    stats[f"Fan {name}{idx}"] = speed
+    except Exception:
+        pass
+    try:
+        temps = jetson.temperature
+        if isinstance(temps, dict):
+            for name, info in temps.items():
+                if isinstance(info, dict) and 'temp' in info:
+                    stats[f"Temp {name}"] = info['temp']
+    except Exception:
+        pass
+    try:
+        power = jetson.power
+        if isinstance(power, dict) and power:
+            rails = power.get('rail', {})
+            if isinstance(rails, dict):
+                for name, rail in rails.items():
+                    if isinstance(rail, dict) and 'power' in rail:
+                        stats[f"Power {name}"] = rail['power']
+            tot = power.get('tot')
+            if isinstance(tot, dict) and 'power' in tot:
+                stats['Power TOT'] = tot['power']
+    except Exception:
+        pass
+    try:
+        jc = jetson.jetson_clocks
+        if jc is not None:
+            status = getattr(jc, 'status', None)
+            if isinstance(status, bool):
+                stats['jetson_clocks'] = 'ON' if status else 'OFF'
+            else:
+                stats['jetson_clocks'] = 'ON' if jc else 'OFF'
+    except Exception:
+        pass
+    try:
+        nvp = jetson.nvpmodel
+        name = getattr(nvp, 'name', None) if nvp is not None else None
+        if name is not None:
+            stats['nvp model'] = name
+    except Exception:
+        pass
+    return _flatten_stats(stats)
+
 def read_jetson_raw(jetson):
     """Spin for one jtop update and return all available raw measurements.
 
@@ -236,18 +369,23 @@ def read_jetson_raw(jetson):
         snapshot = _flatten_stats(_jtop_full_state(jetson))
         try:
             stats = jetson.stats
-            if isinstance(stats, dict):
-                snapshot.update(_flatten_stats(stats, prefix="stats"))
+            if not isinstance(stats, dict):
+                stats = _safe_simplified_stats(jetson)
+            snapshot.update(_flatten_stats(stats, prefix="stats"))
         except Exception as e:
-            print(f"[jtop] failed to read simplified stats: {e}")
+            stats = _safe_simplified_stats(jetson)
+            if stats:
+                snapshot.update({f"stats.{key}": value for key, value in stats.items()})
+            else:
+                _warn_once(f"simplified_stats:{e}",
+                           f"[jtop] failed to read simplified stats: {e}")
         try:
             snapshot.update(_flatten_stats(_collect_jetson_extras(jetson)))
         except Exception as e:
-            print(f"[jtop] failed to read jtop extras: {e}")
+            _warn_once(f"extras:{e}", f"[jtop] failed to read jtop extras: {e}")
         return snapshot
     except Exception as e:
-        print(f"[jtop] failed to read raw stats: {e}")
-        traceback.print_exc()
+        _warn_once(f"raw_stats:{e}", f"[jtop] failed to read raw stats: {e}")
         return None
 
 def jetson_stat(jetson, config: Any, raw_snapshot: dict | None = None):
@@ -291,14 +429,35 @@ def jetson_stat(jetson, config: Any, raw_snapshot: dict | None = None):
             if 'cpu' in temps and temps['cpu'].get('online', False):
                 stat['cpu_temp_c'] = float(temps['cpu']['temp'])
         except Exception as e:
-            print(f"[jtop] failed to read stats: {e}")
-            traceback.print_exc()
+            _warn_once(f"stat:{e}", f"[jtop] failed to read stats: {e}")
 
     try:
         stat['vram_torch_mb'] = torch.cuda.memory_allocated(config.gpu_device) / (1024.0 ** 2)
     except Exception:
         pass
     return stat
+
+def _progress_postfix_width() -> int:
+    """Columns available for postfix without wrapping the tqdm line."""
+    try:
+        cols = shutil.get_terminal_size(fallback=(80, 24)).columns
+    except Exception:
+        cols = 80
+    # Fixed chrome: percentage (4), bar (12), counters (~15), separators (~3).
+    return max(8, cols - 34)
+
+def _fit_postfix(fields: list[tuple[str, str]], max_width: int) -> str:
+    """Join metric fields compactly, dropping/truncating so it never wraps."""
+    out = ""
+    for key, value in fields:
+        part = f"{key}={value}"
+        candidate = f"{out} {part}".strip()
+        if len(candidate) > max_width:
+            if not out:
+                return candidate[:max_width]
+            break
+        out = candidate
+    return out
 
 def measure_baseline_power(jetson, samples=5, interval=0.2):
     """Measure idle baseline power and also return the raw jtop snapshots."""
@@ -314,8 +473,7 @@ def measure_baseline_power(jetson, samples=5, interval=0.2):
                 power = jetson.power['tot']
                 readings.append((power['avg'] if 'avg' in power else power['power']) / 1000.0)
             except Exception as e:
-                print(f"[jtop] failed to read baseline power: {e}")
-                traceback.print_exc()
+                _warn_once(f"baseline:{e}", f"[jtop] failed to read baseline power: {e}")
         time.sleep(interval)
     return (float(np.mean(readings)) if readings else float('nan')), raw_snapshots
 
@@ -371,7 +529,13 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
     if np.isfinite(baseline_power_w):
         print(f"[jtop] baseline power: {baseline_power_w:.2f} W")
 
-    prog_bar = tqdm(total=len(data_loader))
+    prog_bar = tqdm(
+        total=len(data_loader),
+        leave=True,
+        dynamic_ncols=False,
+        mininterval=0.2,
+        bar_format='{percentage:3.0f}%|{bar:10}| {n_fmt}/{total_fmt} {postfix}',
+    )
 
     try:
         with torch.no_grad():
@@ -442,20 +606,27 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
                 score['total_metric'].update(total_metric)
                 score['wp_metric'].update(metric_wp.item())
 
-                #update visualisasi progress bar
-                postfix = OrderedDict([
-                    ('te_total_m', score['total_metric'].avg),
-                    ('te_wp_m', score['wp_metric'].avg),
-                    ('model_fps', model_fps),
-                    ('pipeline_fps', pipeline_fps),
-                    ('power_avg_w', stat['power_avg_w']),
-                    ('model_j', model_energy_j),
-                    ('model_fps_w', model_fps_per_w),
-                    ('pipeline_j', pipeline_energy_j),
-                    ('pipeline_fps_w', pipeline_fps_per_w),
-                    ('cpu_%', stat['cpu_util_pct']),
-                    ('gpu_%', stat['gpu_util_pct']),
-                ])
+                #update visualisasi progress bar (ringkas + dibatasi lebar terminal)
+                def _fmt(value, spec=".2f"):
+                    try:
+                        return format(float(value), spec)
+                    except Exception:
+                        return "nan"
+
+                postfix_fields = [
+                    ('te', _fmt(score['total_metric'].avg, ".3f")),
+                    ('wp', _fmt(score['wp_metric'].avg, ".3f")),
+                    ('mfps', _fmt(model_fps, ".1f")),
+                    ('pfps', _fmt(pipeline_fps, ".1f")),
+                    ('pwr', _fmt(stat['power_avg_w'], ".1f")),
+                    ('cpu', _fmt(stat['cpu_util_pct'], ".0f")),
+                    ('gpu', _fmt(stat['gpu_util_pct'], ".0f")),
+                    ('mj', _fmt(model_energy_j, ".1f")),
+                    ('pj', _fmt(pipeline_energy_j, ".1f")),
+                    ('mfpsw', _fmt(model_fps_per_w, ".1f")),
+                    ('pfpsw', _fmt(pipeline_fps_per_w, ".1f")),
+                ]
+                postfix = _fit_postfix(postfix_fields, _progress_postfix_width())
 
                 #simpan history test ke file csv, ambil dari hasil kalkulasi metric langsung, jangan dari averagemeter
                 log['batch'].append(batch_ke)
@@ -516,7 +687,7 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
                 meta_rows.append(meta_row)
 
                 batch_ke += 1
-                prog_bar.set_postfix(postfix) # type: ignore
+                prog_bar.set_postfix_str(postfix, refresh=False) # type: ignore
                 prog_bar.update(1)
 
         #batas sampel setelah warm-up

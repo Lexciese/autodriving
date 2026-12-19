@@ -477,6 +477,47 @@ def measure_baseline_power(jetson, samples=5, interval=0.2):
         time.sleep(interval)
     return (float(np.mean(readings)) if readings else float('nan')), raw_snapshots
 
+def _is_constant_series(series) -> bool:
+    non_null = series.dropna()
+    if non_null.empty:
+        return False
+    first = non_null.iloc[0]
+    try:
+        return all(value == first for value in non_null.iloc[1:])
+    except Exception:
+        return False
+
+def _write_raw_stats_csv(path: Path, raw_rows: list[dict[str, Any]]) -> None:
+    """Write raw stats as a key,value metadata section plus measurements table."""
+    meta_columns = ['batch', 'warmup', 'timestamp']
+    all_columns = list(dict.fromkeys(key for row in raw_rows for key in row.keys()))
+    raw_df = pd.DataFrame(raw_rows).reindex(columns=all_columns)
+
+    constant_keys = []
+    varying_keys = []
+    for key in sorted(k for k in all_columns if k not in meta_columns):
+        series = raw_df[key]
+        if series.dropna().empty:
+            continue
+        if _is_constant_series(series):
+            constant_keys.append(key)
+        else:
+            varying_keys.append(key)
+
+    metadata_rows = []
+    for key in constant_keys:
+        metadata_rows.append({'key': key, 'value': raw_df[key].dropna().iloc[0]})
+
+    measurement_df = raw_df.reindex(columns=meta_columns + varying_keys)
+    with open(path, 'w', newline='') as f:
+        f.write('key,value\n')
+        if metadata_rows:
+            pd.DataFrame(metadata_rows, columns=['key', 'value']).to_csv(
+                f, index=False, header=False, lineterminator='\n'
+            )
+        f.write('\n')
+        measurement_df.to_csv(f, index=False, lineterminator='\n')
+
 def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="pipeline", output_dir: Path | None = None):
     score = {
         'total_metric': AverageMeter(),
@@ -799,10 +840,7 @@ def test(data_loader, model, config: Any, jetson=None, warmup_batches=3, scope="
             print(f"failed to save prediction metadata: {e}")
             traceback.print_exc()
         try:
-            raw_meta_columns = ['batch', 'warmup', 'timestamp']
-            raw_keys = sorted({key for row in raw_rows for key in row if key not in raw_meta_columns})
-            raw_df = pd.DataFrame(raw_rows).reindex(columns=raw_meta_columns + raw_keys)
-            raw_df.to_csv(raw_stat_path, index=False)
+            _write_raw_stats_csv(raw_stat_path, raw_rows)
         except Exception as e:
             print(f"failed to save raw jetson stats: {e}")
             traceback.print_exc()

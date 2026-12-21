@@ -17,7 +17,7 @@ import torch.nn.functional as F
 torch.backends.cudnn.benchmark = True
 
 from pytorch_grad_cam import EigenCAM
-from pytorch_grad_cam.utils.image import show_cam_on_image
+from pytorch_grad_cam.utils.image import scale_cam_image, show_cam_on_image
 from tqdm import tqdm
 
 from ai23_model import ai23, ai23_wrapper
@@ -30,9 +30,9 @@ from a_dataloader import KarrDataset, SplitDataset
 from config import GlobalConfig, select_logdir, set_seed
 
 MODEL_REGISTRY = {
-    "ai23": (ai23, ai23_wrapper, "layer4"),
-    "xr20": (xr20, xr20_wrapper, "layer4"),
-    "ai33": (ai33, ai33_wrapper, ("backbone", 8)),
+    "ai23": (ai23, ai23_wrapper, "layer3"),
+    "xr20": (xr20, xr20_wrapper, "layer3"),
+    "ai33": (ai33, ai33_wrapper, ("backbone", 3, 0)),
 }
 
 
@@ -73,17 +73,45 @@ class LatestFrameEigenCAM(EigenCAM):
     activations[0] would correspond to the oldest frame while the overlay shows
     the latest frame. The encoder features are summed over time, so this is still
     a per-frame proxy for the temporal feature, but it stays time-aligned.
+
+    rim_crop optionally trims the CAM map before min-max normalization/resizing
+    so cells discarded by the next pooling layer do not dominate the colormap.
     """
+    def __init__(self, *args, rim_crop=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.rim_crop = rim_crop
+
     def compute_cam_per_layer(self, input_tensor, targets, eigen_smooth):
         n_layers = len(self.target_layers)
         activations = self.activations_and_grads.activations
         if n_layers and len(activations) > n_layers:
             self.activations_and_grads.activations = activations[-n_layers:]
             try:
-                return super().compute_cam_per_layer(input_tensor, targets, eigen_smooth)
+                return self._compute_cam_per_layer(input_tensor, targets, eigen_smooth)
             finally:
                 self.activations_and_grads.activations = activations
-        return super().compute_cam_per_layer(input_tensor, targets, eigen_smooth)
+        return self._compute_cam_per_layer(input_tensor, targets, eigen_smooth)
+
+    def _compute_cam_per_layer(self, input_tensor, targets, eigen_smooth):
+        if getattr(self, "detach", True):
+            activations_list = [a.cpu().data.numpy() for a in self.activations_and_grads.activations]
+        else:
+            activations_list = list(self.activations_and_grads.activations)
+        target_size = self.get_target_width_height(input_tensor)
+        cam_per_target_layer = []
+        for i, target_layer in enumerate(self.target_layers):
+            if i >= len(activations_list):
+                break
+            cam = self.get_cam_image(
+                input_tensor, target_layer, targets, activations_list[i], None, eigen_smooth
+            )
+            cam = np.maximum(cam, 0)
+            if self.rim_crop is not None:
+                h, w = self.rim_crop
+                cam = cam[..., :h, :w]
+            scaled = scale_cam_image(cam, target_size)
+            cam_per_target_layer.append(scaled[:, None, :])
+        return cam_per_target_layer
 
 
 def test(data_loader, model, cam, config: GlobalConfig, mode="single"):
@@ -351,8 +379,9 @@ def main():
     reshape_transform = None
     if config.dtype in (torch.float16, torch.bfloat16):
         reshape_transform = lambda t: t.float()
-    cam_bev = LatestFrameEigenCAM(model, target_layer_bev, reshape_transform=reshape_transform)
-    cam_fro = LatestFrameEigenCAM(model, target_layer_fro, reshape_transform=reshape_transform)
+    rim_crop = (14, 30) if model_name in ("ai23", "xr20") else None
+    cam_bev = LatestFrameEigenCAM(model, target_layer_bev, reshape_transform=reshape_transform, rim_crop=rim_crop)
+    cam_fro = LatestFrameEigenCAM(model, target_layer_fro, reshape_transform=reshape_transform, rim_crop=rim_crop)
     cam = [cam_bev, cam_fro]
 
     for route in routes:
